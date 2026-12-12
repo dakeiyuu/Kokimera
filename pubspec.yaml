@@ -42,9 +42,11 @@ flutter:
   uses-material-design: true
 
 flutter_launcher_icons:
-android: true
-ios: true
-image_path: "assets/icon/kokimera.png"
-remove_alpha_ios: true
-adaptive_icon_background: "#000000"
-adaptive_icon_foreground: "assets/icon/kokimera.png"
+  android: true
+  ios: true
+  image_path: "assets/icon/kokimera.png"
+  remove_alpha_ios: true
+  background_color_ios: "#FFEFC4"
+  adaptive_icon_background: "#FFEFC4"
+  adaptive_icon_foreground: "assets/icon/kokimera.png"
+  adaptive_icon_foreground_inset: 16
