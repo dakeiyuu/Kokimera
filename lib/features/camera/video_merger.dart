@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -92,16 +93,26 @@ class VideoMerger {
     return quarter == 1 ? 'transpose=2' : 'transpose=1';
   }
 
-  /// Tamano real de una foto, ya con la orientacion EXIF aplicada.
+  /// Tamano real de una foto con la orientacion EXIF, sin decodificarla
+  /// completa: el tamano sale del encabezado y la orientacion de una mini copia.
   static Future<_VideoSize?> _photoSize(String path) async {
     try {
-      final codec =
-          await ui.instantiateImageCodec(await File(path).readAsBytes());
-      final frame = await codec.getNextFrame();
-      final size = _VideoSize(frame.image.width, frame.image.height);
-      frame.image.dispose();
+      final buffer = await ui.ImmutableBuffer.fromFilePath(path);
+      final header = await ui.ImageDescriptor.encoded(buffer);
+      final long = math.max(header.width, header.height);
+      final short = math.min(header.width, header.height);
+      header.dispose();
+      buffer.dispose();
+
+      final codec = await ui.instantiateImageCodec(
+        await File(path).readAsBytes(),
+        targetWidth: 64,
+      );
+      final thumb = (await codec.getNextFrame()).image;
+      final portrait = thumb.height > thumb.width;
+      thumb.dispose();
       codec.dispose();
-      return size;
+      return portrait ? _VideoSize(short, long) : _VideoSize(long, short);
     } catch (_) {
       return null;
     }
@@ -128,7 +139,13 @@ class VideoMerger {
   }
 
   static List<String> _encoderArgs(String encoder, int bitrate) {
-    return ['-c:v', encoder, '-b:v', '$bitrate'];
+    return [
+      '-c:v', encoder,
+      // Muchos celulares (Exynos) solo aceptan nv12.
+      if (encoder == 'h264_mediacodec') ...['-pix_fmt', 'nv12'],
+      if (encoder == 'libx264') ...['-preset', 'ultrafast'],
+      '-b:v', '$bitrate',
+    ];
   }
 
   static List<String> _args({
@@ -201,17 +218,47 @@ class VideoMerger {
     return args;
   }
 
+  /// El codificador que ya funciono en este celular.
+  static String? _goodEncoder;
+
+  /// Siempre sale un .mp4. libx264 y mpeg4 solo son respaldos por si el celular no
+  /// puede con el primero.
   static List<String> _encoders() {
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      return ['h264_videotoolbox', 'mpeg4'];
+    final all = [
+      defaultTargetPlatform == TargetPlatform.iOS
+          ? 'h264_videotoolbox'
+          : 'h264_mediacodec',
+      'libx264',
+      'mpeg4',
+    ];
+    final good = _goodEncoder;
+    if (good == null) return all;
+    return [good, ...all.where((e) => e != good)];
+  }
+
+  static Future<bool> _writeHudFrame(
+    Directory folder,
+    _VideoSize size,
+    HudSource hud,
+    int second,
+  ) async {
+    try {
+      final bytes =
+          await HudRenderer.png(size.width, size.height, hud.at(second));
+      if (bytes == null) return false;
+      final name = second.toString().padLeft(5, '0');
+      await File('${folder.path}/hud_$name.png').writeAsBytes(bytes);
+      return true;
+    } catch (_) {
+      return false;
     }
-    return ['h264_mediacodec', 'mpeg4'];
   }
 
   static Future<Directory?> _renderHudSequence(
     _VideoSize size,
     HudSource hud,
     int seconds,
+    void Function(double)? onProgress,
   ) async {
     final base = await getTemporaryDirectory();
     final folder = Directory(
@@ -219,19 +266,19 @@ class VideoMerger {
     );
     try {
       await folder.create(recursive: true);
-      for (var i = 0; i < seconds; i++) {
-        final bytes = await HudRenderer.png(
-          size.width,
-          size.height,
-          hud.at(i),
-        );
-        if (bytes == null) {
+      // Se dibujan varios a la vez para no esperar uno por uno.
+      const batch = 4;
+      for (var start = 0; start < seconds; start += batch) {
+        final done = await Future.wait([
+          for (var i = start; i < math.min(start + batch, seconds); i++)
+            _writeHudFrame(folder, size, hud, i),
+        ]);
+        if (done.contains(false)) {
           await _deleteDir(folder);
           return null;
         }
-        final name = i.toString().padLeft(5, '0');
-        await File('${folder.path}/hud_$name.png')
-            .writeAsBytes(bytes, flush: true);
+        // El HUD cuenta como el primer 10 %.
+        onProgress?.call(0.1 * math.min(start + batch, seconds) / seconds);
       }
       return folder;
     } catch (_) {
@@ -254,6 +301,7 @@ class VideoMerger {
     HudSource? hud,
     String? audioGraph,
     int quarter = 0,
+    void Function(double)? onProgress,
   }) async {
     if (clips.isEmpty) return null;
     if (clips.length == 1 &&
@@ -276,20 +324,29 @@ class VideoMerger {
         bestArea = size.area;
       }
     }
-    final size = _VideoSize(_even(best.width), _even(best.height));
+    // Los videos se guardan maximo en 720p para que procesen mas rapido.
+    final short = math.min(best.width, best.height);
+    final k = short > 720 ? 720 / short : 1.0;
+    final size = _VideoSize(
+      _even((best.width * k).round()),
+      _even((best.height * k).round()),
+    );
     final resolvedChain = colorChain == null
         ? null
         : _resolveChain(colorChain, size.width, size.height, quarter.isOdd);
 
+    var total = 0.0;
+    for (final clip in clips) {
+      total += await _duration(clip) ?? 0;
+    }
     Directory? hudDir;
-    if (hud != null) {
-      var total = 0.0;
-      for (final clip in clips) {
-        total += await _duration(clip) ?? 0;
-      }
-      if (total > 0) {
-        hudDir = await _renderHudSequence(size, hud, total.ceil() + 1);
-      }
+    if (hud != null && total > 0) {
+      hudDir = await _renderHudSequence(
+        size,
+        hud,
+        total.ceil() + 1,
+        onProgress,
+      );
     }
     final hudPattern =
         hudDir == null ? null : '${hudDir.path}/hud_%05d.png';
@@ -311,12 +368,36 @@ class VideoMerger {
           audioGraph: audioGraph,
         );
         try {
-          final session = await FFmpegKit.executeWithArguments(args);
+          final watch = Stopwatch()..start();
+          final finished = Completer<void>();
+          final session = await FFmpegKit.executeWithArgumentsAsync(
+            args,
+            (_) => finished.complete(),
+            null,
+            (stats) {
+              if (total <= 0) return;
+              // getTime viene en milisegundos del video ya procesado.
+              final done = (stats.getTime() / (total * 1000)).clamp(0.0, 1.0);
+              onProgress?.call(0.1 + 0.89 * done);
+            },
+          );
+          await finished.future;
           final code = await session.getReturnCode();
+          debugPrint(
+            'KOKIMERA $encoder: ${watch.elapsedMilliseconds} ms, codigo $code',
+          );
+          if (!ReturnCode.isSuccess(code)) {
+            final log = await session.getAllLogsAsString() ?? '';
+            debugPrint(
+              'KOKIMERA ERROR: '
+              '${log.substring(math.max(0, log.length - 1500))}',
+            );
+          }
           final file = File(output);
           if (ReturnCode.isSuccess(code) &&
               await file.exists() &&
               await file.length() > 0) {
+            _goodEncoder = encoder;
             return output;
           }
         } catch (_) {

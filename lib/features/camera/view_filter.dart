@@ -170,29 +170,29 @@ extension ViewFilterX on ViewFilter {
             'chromashift=crh=5:cbh=-5,'
             'gblur=sigma=0.8:steps=1,'
             'noise=alls=14:allf=t+u,'
+            'vignette=PI/5,'
             'scale={W}:{H}:flags=bicubic,'
-            '{LINES},'
-            'vignette=PI/5';
+            '{LINES}';
       case ViewFilter.lowRes1:
         return 'scale={FW:360}:{FH:360}:flags=area,'
             'eq=saturation=0.92:contrast=1.05,'
             'gblur=sigma=0.7:steps=1,'
             'noise=alls=12:allf=t+u,'
-            'scale={W}:{H}:flags=bicubic,'
-            'vignette=PI/4.5';
+            'vignette=PI/4.5,'
+            'scale={W}:{H}:flags=bicubic';
       case ViewFilter.lowRes2:
         return 'scale={FW:180}:{FH:180}:flags=area,'
             'eq=saturation=0.85:contrast=1.08:brightness=-0.02,'
             'gblur=sigma=1.1:steps=1,'
             'noise=alls=22:allf=t+u,'
-            'scale={W}:{H}:flags=bicubic,'
-            'vignette=PI/3.2';
+            'vignette=PI/3.2,'
+            'scale={W}:{H}:flags=bicubic';
       case ViewFilter.lowRes3:
         return 'scale={FW:96}:{FH:96}:flags=area,'
             'eq=saturation=0.75:contrast=1.12:brightness=-0.02,'
             'noise=alls=24:allf=t+u,'
-            'scale={W}:{H}:flags=neighbor,'
-            'vignette=PI/3';
+            'vignette=PI/3,'
+            'scale={W}:{H}:flags=neighbor';
       case ViewFilter.pixel:
         return 'scale={FW:180}:{FH:180}:flags=area,'
             'eq=saturation=1.3:contrast=1.1,'
@@ -218,7 +218,7 @@ extension ViewFilterX on ViewFilter {
 
   /// Cadena para video: LOWRES 3 ademas graba con los cuadros cortados.
   String? get videoChain => this == ViewFilter.lowRes3
-      ? '$ffmpegChain,fps=7,fps=30'
+      ? 'fps=7,$ffmpegChain,fps=30'
       : ffmpegChain;
 
   /// Efecto de audio del video. Entra por [aa] y sale por [a].

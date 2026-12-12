@@ -27,10 +27,15 @@ class CameraService extends ChangeNotifier {
   String? _error;
   ViewFilter _filter = ViewFilter.normal;
   double _exposureOffset = 0;
+  double _zoom = 1;
+  double _minZoom = 1;
+  double _maxZoom = 1;
   int _torchLevel = 0;
   bool _torchGraded = false;
   bool _pluginTorchOn = false;
   bool _processing = false;
+  int? _progress;
+  bool _appPaused = false;
   String? _sessionChain;
   int _sessionQuarter = 0;
   String? _sessionAudio;
@@ -47,6 +52,9 @@ class CameraService extends ChangeNotifier {
   bool get isRecording => _isRecording;
   bool get isFlipping => _flipping;
   bool get isProcessing => _processing;
+
+  /// Porcentaje del guardado de video (null en fotos).
+  int? get progress => _progress;
   bool get isReady => _controller?.value.isInitialized ?? false;
   String? get error => _error;
 
@@ -55,6 +63,10 @@ class CameraService extends ChangeNotifier {
   double get exposureOffset => _exposureOffset;
 
   int get torchLevel => _torchLevel;
+
+  double get zoom => _zoom;
+
+  bool get canZoom => _maxZoom > _minZoom;
 
   bool get torchGraded => _torchGraded;
 
@@ -133,11 +145,41 @@ class CameraService extends ChangeNotifier {
       _pluginTorchOn = false;
       await _applyExposure();
       await _applyTorch();
+      await _setupZoom();
     } on CameraException catch (e) {
       await controller.dispose();
       _error = 'CAMERA ERR: ${e.code}';
     }
     notifyListeners();
+  }
+
+  Future<void> _setupZoom() async {
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    try {
+      _minZoom = await c.getMinZoomLevel();
+      _maxZoom = (await c.getMaxZoomLevel()).clamp(_minZoom, 8.0);
+      _zoom = _zoom.clamp(_minZoom, _maxZoom);
+      await c.setZoomLevel(_zoom);
+    } on CameraException {
+      _zoom = _minZoom = _maxZoom = 1;
+    }
+  }
+
+  /// [direction] es 1 para acercar y -1 para alejar, en pasos de 0.5x.
+  Future<void> stepZoom(int direction) async {
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    final next = (((_zoom * 2).round() + direction) / 2)
+        .clamp(_minZoom, _maxZoom);
+    if (next == _zoom) return;
+    _zoom = next;
+    notifyListeners();
+    try {
+      await c.setZoomLevel(next);
+    } on CameraException {
+      _error = 'ZOOM ERR';
+    }
   }
 
   Future<void> _applyExposure() async {
@@ -222,6 +264,7 @@ class CameraService extends ChangeNotifier {
   }
 
   void _advanceCameraIndex() {
+    _zoom = 1;
     final currentDir = _cameras[_cameraIndex].lensDirection;
     final next = _cameras.indexWhere((c) => c.lensDirection != currentDir);
     _cameraIndex = next >= 0 ? next : (_cameraIndex + 1) % _cameras.length;
@@ -248,6 +291,30 @@ class CameraService extends ChangeNotifier {
     }
   }
 
+  /// Apaga flash y camara para no gastar bateria mientras se procesa.
+  Future<void> _shutDownCamera() async {
+    final old = _controller;
+    _torchLevel = 0;
+    _torchGraded = false;
+    _pluginTorchOn = false;
+    await _nativeTorch(0);
+    try {
+      await old?.setFlashMode(FlashMode.off);
+    } on CameraException {
+      // Al cerrar la camara el flash se apaga de todos modos.
+    }
+    _controller = null;
+    notifyListeners();
+    await old?.dispose();
+  }
+
+  void _onProgress(double value) {
+    final percent = (value * 100).floor().clamp(0, 99);
+    if (percent == _progress) return;
+    _progress = percent;
+    notifyListeners();
+  }
+
   Future<String?> _finalizeSession() async {
     final clips = List<String>.from(_pendingClips);
     _pendingClips.clear();
@@ -259,10 +326,10 @@ class CameraService extends ChangeNotifier {
 
     String? savedPath;
     try {
-      if (clips.length > 1 || chain != null || hud != null) {
-        _processing = true;
-        notifyListeners();
-      }
+      _processing = true;
+      _progress = 0;
+      notifyListeners();
+      await _shutDownCamera();
       final merged =
           await VideoMerger.merge(
         clips,
@@ -270,6 +337,7 @@ class CameraService extends ChangeNotifier {
         audioGraph: _sessionAudio,
         hud: hud,
         quarter: _sessionQuarter,
+        onProgress: _onProgress,
       );
       if (merged != null) {
         await Gal.putVideo(merged);
@@ -292,7 +360,11 @@ class CameraService extends ChangeNotifier {
     } finally {
       _sessionHud = null;
       _processing = false;
+      _progress = null;
       notifyListeners();
+      if (!_appPaused && _cameras.isNotEmpty) {
+        await _startController(_cameras[_cameraIndex]);
+      }
     }
     return savedPath;
   }
@@ -439,6 +511,7 @@ class CameraService extends ChangeNotifier {
   }
 
   Future<void> pause() async {
+    _appPaused = true;
     if (_isRecording) {
       try {
         final file = await _controller?.stopVideoRecording();
@@ -457,7 +530,8 @@ class CameraService extends ChangeNotifier {
   }
 
   Future<void> resume() async {
-    if (_controller != null || _cameras.isEmpty) return;
+    _appPaused = false;
+    if (_processing || _controller != null || _cameras.isEmpty) return;
     await _startController(_cameras[_cameraIndex]);
   }
 

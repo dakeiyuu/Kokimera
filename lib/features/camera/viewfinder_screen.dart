@@ -253,6 +253,42 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
                 ),
               ),
             ),
+          if (s.isReady && s.canZoom)
+            Positioned(
+              right: 28,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _TurnedByDevice(
+                      turns: _tilt.turns,
+                      child: _ZoomButton(
+                        grid: _kPlusGrid,
+                        onTap: () => s.stepZoom(1),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    _TurnedByDevice(
+                      turns: _tilt.turns,
+                      child: Text(
+                        '${s.zoom.toStringAsFixed(1)}x',
+                        style: OsdText.style(size: 24),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    _TurnedByDevice(
+                      turns: _tilt.turns,
+                      child: _ZoomButton(
+                        grid: _kMinusGrid,
+                        onTap: () => s.stepZoom(-1),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (recording)
             Positioned(
               left: 0,
@@ -283,10 +319,12 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
             Positioned.fill(
               child: AbsorbPointer(
                 child: ColoredBox(
-                  color: const Color(0xB3000000),
+                  color: Colors.black,
                   child: Center(
                     child: Text(
-                      'PROCESSING...',
+                      s.progress == null
+                          ? 'PROCESSING...'
+                          : 'PROCESSING ${s.progress}%',
                       style: OsdText.style(size: 30),
                     ),
                   ),
@@ -513,6 +551,70 @@ const List<String> _kBoltGrid = [
   '.11....',
   '.1.....',
 ];
+
+const List<String> _kPlusGrid = [
+  '...11...',
+  '...11...',
+  '...11...',
+  '11111111',
+  '11111111',
+  '...11...',
+  '...11...',
+  '...11...',
+];
+
+const List<String> _kMinusGrid = [
+  '........',
+  '........',
+  '........',
+  '11111111',
+  '11111111',
+  '........',
+  '........',
+  '........',
+];
+
+class _ZoomButton extends StatefulWidget {
+  const _ZoomButton({required this.grid, required this.onTap});
+
+  final List<String> grid;
+  final VoidCallback onTap;
+
+  @override
+  State<_ZoomButton> createState() => _ZoomButtonState();
+}
+
+class _ZoomButtonState extends State<_ZoomButton> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _down = true),
+      onTapUp: (_) => setState(() => _down = false),
+      onTapCancel: () => setState(() => _down = false),
+      onTap: widget.onTap,
+      child: Container(
+        width: 52,
+        height: 52,
+        padding: const EdgeInsets.all(4),
+        decoration: _down ? OsdBevel.pressed() : OsdBevel.raised(),
+        child: Container(
+          alignment: Alignment.center,
+          decoration: OsdBevel.inset(face: const Color(0xFF111111)),
+          child: CustomPaint(
+            size: const Size(20, 20),
+            painter: _PixelIconPainter(
+              grid: widget.grid,
+              color: OsdColors.camcorderYellow,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _FlashButton extends StatefulWidget {
   const _FlashButton({required this.level, required this.onTap});
