@@ -20,6 +20,7 @@ class _VideoSize {
 
 class VideoMerger {
   static const int _fps = 30;
+  static const int _photoMaxSide = 2560;
   static const _VideoSize _fallbackSize = _VideoSize(1080, 1920);
 
   static int _rotationOf(StreamInformation stream) {
@@ -309,13 +310,28 @@ class VideoMerger {
     final output = '${dir.path}/kokimera_photo_$stamp.jpg';
 
     final needsSize = hud != null || (colorChain?.contains('{') ?? false);
-    final size = needsSize ? await _probe(input) : null;
+    final probed = needsSize ? await _probe(input) : null;
+    var size = probed;
+    String? shrink;
+    if (probed != null) {
+      final longSide = math.max(probed.width, probed.height);
+      if (longSide > _photoMaxSide) {
+        final k = _photoMaxSide / longSide;
+        final w = _even((probed.width * k).round());
+        final h = _even((probed.height * k).round());
+        size = _VideoSize(w, h);
+        shrink = 'scale=$w:$h:flags=bilinear';
+      }
+    }
     var chain = colorChain;
     if (chain != null && chain.contains('{')) {
       chain = size == null
           ? null
           : _resolveChain(chain, size.width, size.height);
     }
+    final head = shrink == null
+        ? chain
+        : (chain == null ? shrink : '$shrink,$chain');
 
     String? hudPath;
     if (hud != null) {
@@ -335,9 +351,9 @@ class VideoMerger {
 
     final attempts = <List<String>>[];
     if (hudPath != null) {
-      final graph = chain == null
+      final graph = head == null
           ? '[0:v][1:v]overlay=0:0:format=auto[o]'
-          : '[0:v]$chain[c];[c][1:v]overlay=0:0:format=auto[o]';
+          : '[0:v]$head[c];[c][1:v]overlay=0:0:format=auto[o]';
       attempts.add([
         '-y',
         '-i',
@@ -351,7 +367,7 @@ class VideoMerger {
         '-frames:v',
         '1',
         '-q:v',
-        '2',
+        '3',
         '-pix_fmt',
         'yuvj420p',
         output,
@@ -363,11 +379,11 @@ class VideoMerger {
         '-i',
         input,
         '-vf',
-        chain,
+        head ?? chain,
         '-frames:v',
         '1',
         '-q:v',
-        '2',
+        '3',
         output,
       ]);
     }

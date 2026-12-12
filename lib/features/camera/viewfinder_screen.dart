@@ -165,10 +165,7 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
       ),
     );
 
-    final filter = s.filter.colorFilter;
-    if (filter != null) {
-      preview = ColorFiltered(colorFilter: filter, child: preview);
-    }
+    preview = s.filter.wrapPreview(preview);
     return SizedBox.expand(child: preview);
   }
 

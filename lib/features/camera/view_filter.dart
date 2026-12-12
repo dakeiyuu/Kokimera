@@ -1,6 +1,37 @@
-import 'package:flutter/painting.dart';
+import 'package:flutter/widgets.dart';
 
-enum ViewFilter { normal, night, sepia, bw, old, lowQ, pixel }
+import 'package:kokimera_v1/features/camera/filter_preview.dart';
+
+enum ViewFilter { normal, night, sepia, bw, vintage, lowRes, pixel, noise }
+
+const String _bayer =
+    'st(1,mod(X,2));st(2,mod(Y,2));'
+    'st(3,mod(floor(X/2),2));st(4,mod(floor(Y/2),2));'
+    'st(0,(4*(2*ld(1)+3*ld(2)-4*ld(1)*ld(2))'
+    '+(2*ld(3)+3*ld(4)-4*ld(3)*ld(4)))/16-0.46875)';
+
+String _dither(String channel) =>
+    "$channel='$_bayer;clip(floor(($channel(X,Y)+ld(0)*64)/64+0.5)*64,0,255)'";
+
+String _glitchBoxes() {
+  const boxes = <List<Object>>[
+    [0.18, 0.12, 0.09, 'white@0.85', 0],
+    [0.55, 0.27, 0.12, 'white@0.75', 7],
+    [0.32, 0.41, 0.06, '0xFF77FF@0.75', 14],
+    [0.70, 0.55, 0.10, 'white@0.85', 21],
+    [0.08, 0.68, 0.14, '0x77FFFF@0.7', 5],
+    [0.48, 0.79, 0.07, 'white@0.85', 12],
+    [0.78, 0.90, 0.11, 'white@0.75', 3],
+    [0.40, 0.05, 0.08, 'white@0.8', 18],
+    [0.62, 0.48, 0.05, '0xFF77FF@0.7', 25],
+  ];
+  return boxes
+      .map(
+        (b) => 'drawbox=x=iw*${b[0]}:y=ih*${b[1]}:w=iw*${b[2]}:h=ih/260:'
+            "color=${b[3]}:t=fill:enable='lt(mod(n+${b[4]},30),15)'",
+      )
+      .join(',');
+}
 
 extension ViewFilterX on ViewFilter {
   String get label {
@@ -13,12 +44,14 @@ extension ViewFilterX on ViewFilter {
         return 'SEPIA';
       case ViewFilter.bw:
         return 'B&W';
-      case ViewFilter.old:
-        return 'OLD';
-      case ViewFilter.lowQ:
-        return 'LOW Q';
+      case ViewFilter.vintage:
+        return 'VINTAGE';
+      case ViewFilter.lowRes:
+        return 'LOW RES';
       case ViewFilter.pixel:
         return 'PIXEL';
+      case ViewFilter.noise:
+        return 'NOISE';
     }
   }
 
@@ -49,25 +82,32 @@ extension ViewFilterX on ViewFilter {
           0.2126, 0.7152, 0.0722, 0, 0,
           0, 0, 0, 1, 0,
         ]);
-      case ViewFilter.old:
+      case ViewFilter.vintage:
         return const ColorFilter.matrix(<double>[
-          0.483, 0.350, 0.086, 0, 31,
-          0.159, 0.617, 0.077, 0, 31,
-          0.124, 0.243, 0.364, 0, 31,
+          1.10, 0.08, 0.00, 0, 26,
+          0.02, 0.88, 0.04, 0, 8,
+          0.05, 0.08, 1.00, 0, 30,
           0, 0, 0, 1, 0,
         ]);
-      case ViewFilter.lowQ:
+      case ViewFilter.lowRes:
         return const ColorFilter.matrix(<double>[
-          0.9689, 0.1645, 0.0166, 0, -14,
-          0.0489, 1.0845, 0.0166, 0, -14,
-          0.0489, 0.1645, 0.9366, 0, -14,
+          0.9436, 0.1602, 0.0161, 0, -14,
+          0.0476, 1.0562, 0.0161, 0, -14,
+          0.0476, 0.1602, 0.9121, 0, -14,
           0, 0, 0, 1, 0,
         ]);
       case ViewFilter.pixel:
         return const ColorFilter.matrix(<double>[
-          1.2501, -0.1544, -0.0156, 0, -10,
-          -0.0459, 1.1416, -0.0156, 0, -10,
-          -0.0459, -0.1544, 1.2804, 0, -10,
+          1.669, -0.2897, -0.0293, 0, -45,
+          -0.0861, 1.4653, -0.0293, 0, -45,
+          -0.0861, -0.2897, 1.7257, 0, -45,
+          0, 0, 0, 1, 0,
+        ]);
+      case ViewFilter.noise:
+        return const ColorFilter.matrix(<double>[
+          1.3166, -0.1967, -0.0199, 0, -13,
+          -0.0585, 1.1783, -0.0199, 0, -13,
+          -0.0585, -0.1967, 1.3551, 0, -13,
           0, 0, 0, 1, 0,
         ]);
     }
@@ -93,27 +133,86 @@ extension ViewFilterX on ViewFilter {
             'rr=0.2126:rg=0.7152:rb=0.0722:'
             'gr=0.2126:gg=0.7152:gb=0.0722:'
             'br=0.2126:bg=0.7152:bb=0.0722';
-      case ViewFilter.old:
-        return 'colorchannelmixer='
-            'rr=0.636:rg=0.461:rb=0.113:'
-            'gr=0.209:gg=0.812:gb=0.101:'
-            'br=0.163:bg=0.320:bb=0.479,'
-            "curves=all='0/0.12 0.5/0.52 1/0.88',"
-            'gblur=sigma=0.7:steps=1,'
-            'noise=alls=18:allf=t+u,'
-            'vignette=PI/4';
-      case ViewFilter.lowQ:
-        return 'scale={FW:240}:{FH:240}:flags=bilinear,'
-            'scale={W}:{H}:flags=bicubic,'
-            'eq=saturation=0.8:contrast=1.15:brightness=0.02,'
-            'lutrgb=r=trunc(val/16)*16:g=trunc(val/16)*16:b=trunc(val/16)*16,'
+      case ViewFilter.vintage:
+        return 'scale={FW:480}:{FH:480}:flags=area,'
+            'eq=saturation=1.1:contrast=0.88:brightness=0.06:gamma=1.15,'
+            'colorchannelmixer=rr=1.08:rg=0.06:gg=0.88:bb=1.0:br=0.05:bg=0.06,'
+            "curves=all='0/0.1 0.5/0.55 1/1',"
+            'chromashift=crh=5:cbh=-5,'
+            'gblur=sigma=0.8:steps=1,'
             'noise=alls=14:allf=t+u,'
-            'unsharp=5:5:0.9';
+            'scale={W}:{H}:flags=bicubic,'
+            'drawgrid=w=iw:h=ih/200:t=ih/800:c=black@0.12,'
+            '${_glitchBoxes()},'
+            'vignette=PI/5';
+      case ViewFilter.lowRes:
+        return 'scale={FW:180}:{FH:180}:flags=area,'
+            'eq=saturation=0.85:contrast=1.08:brightness=-0.02,'
+            'gblur=sigma=1.1:steps=1,'
+            'noise=alls=22:allf=t+u,'
+            'scale={W}:{H}:flags=bicubic,'
+            'vignette=PI/3.2';
       case ViewFilter.pixel:
-        return 'scale={FW:64}:{FH:64}:flags=area,'
-            'scale={W}:{H}:flags=neighbor,'
-            'eq=saturation=1.2:contrast=1.08';
+        return 'scale={FW:144}:{FH:144}:flags=area,'
+            'eq=saturation=1.3:contrast=1.1,'
+            'geq=${_dither('r')}:${_dither('g')}:${_dither('b')},'
+            'scale={W}:{H}:flags=neighbor';
+      case ViewFilter.noise:
+        return 'scale={FW:400}:{FH:400}:flags=area,'
+            'eq=saturation=1.3:contrast=1.12,'
+            'format=gbrp,'
+            'noise=alls=100:allf=t+u,'
+            'scale={W}:{H}:flags=bilinear';
     }
+  }
+
+  Widget wrapPreview(Widget child) {
+    Widget out = child;
+    switch (this) {
+      case ViewFilter.vintage:
+        out = FilterPreview(
+          key: ValueKey<ViewFilter>(this),
+          blur: 0.9,
+          scanlineGap: 3,
+          scanlineAlpha: 0.14,
+          vignette: 0.4,
+          noiseAlpha: 0.18,
+          glitch: true,
+          child: out,
+        );
+      case ViewFilter.lowRes:
+        out = FilterPreview(
+          key: ValueKey<ViewFilter>(this),
+          blur: 2.0,
+          vignette: 0.55,
+          noiseAlpha: 0.22,
+          child: out,
+        );
+      case ViewFilter.pixel:
+        out = FilterPreview(
+          key: ValueKey<ViewFilter>(this),
+          gridCell: 7,
+          gridAlpha: 0.25,
+          child: out,
+        );
+      case ViewFilter.noise:
+        out = FilterPreview(
+          key: ValueKey<ViewFilter>(this),
+          noiseAlpha: 0.55,
+          colorNoise: true,
+          child: out,
+        );
+      case ViewFilter.normal:
+      case ViewFilter.night:
+      case ViewFilter.sepia:
+      case ViewFilter.bw:
+        break;
+    }
+    final matrix = colorFilter;
+    if (matrix != null) {
+      out = ColorFiltered(colorFilter: matrix, child: out);
+    }
+    return out;
   }
 
   ViewFilter get next =>
