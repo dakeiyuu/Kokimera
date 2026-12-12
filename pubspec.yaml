@@ -1,0 +1,38 @@
+name: kokimera_v1
+description: Camara estilo Handycam / Y2K (2000-2010) con OSD retro.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Camara (foto y video)
+  camera: ^0.11.0+2
+  permission_handler: ^11.3.1
+
+  # Guardado
+  path_provider: ^2.1.4
+  gal: ^2.3.0
+
+  # UI / tipografia retro
+  google_fonts: ^6.2.1
+
+  # Estado y utilidades
+  provider: ^6.1.2
+  intl: ^0.19.0
+
+  # Quemar overlay en video (la version original ffmpeg_kit_flutter fue retirada,
+  # esta es un fork comunitario mantenido)
+  ffmpeg_kit_flutter_new: ^3.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
