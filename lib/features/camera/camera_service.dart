@@ -1,7 +1,9 @@
+import 'package:battery_plus/battery_plus.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
+import 'package:kokimera_v1/features/camera/hud_renderer.dart';
 import 'package:kokimera_v1/features/camera/video_merger.dart';
 import 'package:kokimera_v1/features/camera/view_filter.dart';
 
@@ -30,6 +32,10 @@ class CameraService extends ChangeNotifier {
   bool _pluginTorchOn = false;
   bool _processing = false;
   String? _sessionChain;
+  HudSource? _sessionHud;
+  bool _hudInFile = true;
+  DateTime? _dateOverride;
+  final Battery _battery = Battery();
   final List<String> _pendingClips = [];
 
   CameraController? get controller => _controller;
@@ -37,6 +43,7 @@ class CameraService extends ChangeNotifier {
   bool get isRecording => _isRecording;
   bool get isFlipping => _flipping;
   bool get isProcessing => _processing;
+  bool get hudInFile => _hudInFile;
   bool get isReady => _controller?.value.isInitialized ?? false;
   String? get error => _error;
 
@@ -55,6 +62,40 @@ class CameraService extends ChangeNotifier {
   bool get isFront =>
       _cameras.isNotEmpty &&
       _cameras[_cameraIndex].lensDirection == CameraLensDirection.front;
+
+  void setHudInFile(bool value) {
+    if (_hudInFile == value) return;
+    _hudInFile = value;
+    notifyListeners();
+  }
+
+  void toggleHudInFile() => setHudInFile(!_hudInFile);
+
+  void setDateOverride(DateTime? date) {
+    _dateOverride = date;
+  }
+
+  Future<int> _readBattery() async {
+    try {
+      return await _battery.batteryLevel;
+    } catch (_) {
+      return 100;
+    }
+  }
+
+  Future<HudSnapshot> _snapshotAt(DateTime at) async {
+    final started = _recordingStartedAt;
+    final elapsed =
+        (_isRecording && started != null) ? at.difference(started) : Duration.zero;
+    return HudSnapshot(
+      recording: _isRecording,
+      blinkOn: true,
+      elapsed: elapsed,
+      clock: at,
+      date: _dateOverride ?? at,
+      batteryLevel: await _readBattery(),
+    );
+  }
 
   Future<void> init() async {
     try {
@@ -218,14 +259,17 @@ class CameraService extends ChangeNotifier {
     _clipsSaved = 0;
     if (clips.isEmpty) return null;
 
+    final chain = _sessionChain;
+    final hud = _sessionHud;
+
     String? savedPath;
     try {
-      if (clips.length > 1 || _sessionChain != null) {
+      if (clips.length > 1 || chain != null || hud != null) {
         _processing = true;
         notifyListeners();
       }
       final merged =
-          await VideoMerger.merge(clips, colorChain: _sessionChain);
+          await VideoMerger.merge(clips, colorChain: chain, hud: hud);
       if (merged != null) {
         await Gal.putVideo(merged);
         _clipsSaved = 1;
@@ -245,6 +289,7 @@ class CameraService extends ChangeNotifier {
       _error = 'SAVE ERR: ${e.type.name}';
       savedPath = null;
     } finally {
+      _sessionHud = null;
       _processing = false;
       notifyListeners();
     }
@@ -311,14 +356,16 @@ class CameraService extends ChangeNotifier {
     _busy = true;
     try {
       final file = await c.takePicture();
+      final capturedAt = DateTime.now();
       var path = file.path;
       final chain = _filter.ffmpegChain;
-      if (chain != null) {
+      final hud = _hudInFile ? await _snapshotAt(capturedAt) : null;
+      if (chain != null || hud != null) {
         if (!_isRecording) {
           _processing = true;
           notifyListeners();
         }
-        final filtered = await VideoMerger.filterImage(path, chain);
+        final filtered = await VideoMerger.filterImage(path, chain, hud: hud);
         if (filtered != null) {
           await VideoMerger.cleanup([path]);
           path = filtered;
@@ -347,10 +394,19 @@ class CameraService extends ChangeNotifier {
     _busy = true;
     try {
       if (!_isRecording) {
+        final battery = _hudInFile ? await _readBattery() : 100;
         await c.startVideoRecording();
         _isRecording = true;
-        _recordingStartedAt = DateTime.now();
+        final startedAt = DateTime.now();
+        _recordingStartedAt = startedAt;
         _sessionChain = _filter.ffmpegChain;
+        _sessionHud = _hudInFile
+            ? HudSource(
+                startedAt: startedAt,
+                batteryLevel: battery,
+                dateOverride: _dateOverride,
+              )
+            : null;
         _pendingClips.clear();
         _clipsSaved = 0;
         _error = null;

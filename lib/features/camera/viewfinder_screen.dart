@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:kokimera_v1/core/theme/osd_theme.dart';
 import 'package:kokimera_v1/features/camera/camera_service.dart';
+import 'package:kokimera_v1/features/camera/hud_renderer.dart';
 import 'package:kokimera_v1/features/camera/view_filter.dart';
 import 'package:kokimera_v1/services/device_tilt.dart';
 import 'package:provider/provider.dart';
@@ -136,6 +137,12 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
     );
     if (result == null || !mounted) return;
     setState(() => _dateOverride = result.date);
+    context.read<CameraService>().setDateOverride(result.date);
+  }
+
+  void _onHud(CameraService s) {
+    s.toggleHudInFile();
+    _toast(s.hudInFile ? 'HUD ON' : 'HUD OFF');
   }
 
   Widget _buildPreview(CameraService s) {
@@ -234,18 +241,33 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
               onEditDate: _editDate,
             ),
           ),
-          if (!s.isFront && s.isReady)
+          if (s.isReady && (!s.isFront || !recording))
             Positioned(
               left: 0,
               right: 0,
               top: flashTop,
               child: Center(
-                child: _TurnedByDevice(
-                  turns: _tilt.turns,
-                  child: _FlashButton(
-                    level: s.torchLevel,
-                    onTap: () => _onFlash(s),
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!s.isFront)
+                      _TurnedByDevice(
+                        turns: _tilt.turns,
+                        child: _FlashButton(
+                          level: s.torchLevel,
+                          onTap: () => _onFlash(s),
+                        ),
+                      ),
+                    if (!s.isFront && !recording) const SizedBox(width: 12),
+                    if (!recording)
+                      _TurnedByDevice(
+                        turns: _tilt.turns,
+                        child: _HudButton(
+                          on: s.hudInFile,
+                          onTap: () => _onHud(s),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -776,7 +798,7 @@ class _OsdHudState extends State<_OsdHud> {
         Positioned.fill(
           child: IgnorePointer(
             child: CustomPaint(
-              painter: _FramePainter(
+              painter: HudFramePainter(
                 inset: EdgeInsets.fromLTRB(18, frameTop, 18, 18),
               ),
             ),
@@ -839,7 +861,7 @@ class _OsdHudState extends State<_OsdHud> {
             children: [
               CustomPaint(
                 size: const Size(35, 17),
-                painter: _BatteryPainter(
+                painter: HudBatteryPainter(
                   blocks: blocks,
                   color: lowBattery && blinkOn
                       ? OsdColors.recRed
@@ -877,80 +899,65 @@ class _OsdHudState extends State<_OsdHud> {
   }
 }
 
-class _FramePainter extends CustomPainter {
-  const _FramePainter({required this.inset});
+const List<String> _kHudGrid = [
+  '11.....11',
+  '1.......1',
+  '.........',
+  '.........',
+  '.........',
+  '1.......1',
+  '11.....11',
+];
 
-  final EdgeInsets inset;
+class _HudButton extends StatefulWidget {
+  const _HudButton({required this.on, required this.onTap});
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Rect.fromLTRB(
-      inset.left,
-      inset.top,
-      size.width - inset.right,
-      size.height - inset.bottom,
-    );
-    const arm = 26.0;
-
-    void corners(Paint p, Offset shift) {
-      final r = rect.shift(shift);
-      canvas.drawLine(r.topLeft, r.topLeft + const Offset(arm, 0), p);
-      canvas.drawLine(r.topLeft, r.topLeft + const Offset(0, arm), p);
-      canvas.drawLine(r.topRight, r.topRight + const Offset(-arm, 0), p);
-      canvas.drawLine(r.topRight, r.topRight + const Offset(0, arm), p);
-      canvas.drawLine(r.bottomLeft, r.bottomLeft + const Offset(arm, 0), p);
-      canvas.drawLine(r.bottomLeft, r.bottomLeft + const Offset(0, -arm), p);
-      canvas.drawLine(r.bottomRight, r.bottomRight + const Offset(-arm, 0), p);
-      canvas.drawLine(r.bottomRight, r.bottomRight + const Offset(0, -arm), p);
-    }
-
-    Paint stroke(Color c) => Paint()
-      ..color = c
-      ..strokeWidth = 3
-      ..strokeCap = StrokeCap.square
-      ..isAntiAlias = false;
-
-    corners(stroke(Colors.black), const Offset(1.5, 1.5));
-    corners(stroke(OsdColors.osdWhite), Offset.zero);
-  }
+  final bool on;
+  final VoidCallback onTap;
 
   @override
-  bool shouldRepaint(_FramePainter old) => old.inset != inset;
+  State<_HudButton> createState() => _HudButtonState();
 }
 
-class _BatteryPainter extends CustomPainter {
-  const _BatteryPainter({required this.blocks, required this.color});
-
-  final int blocks;
-  final Color color;
+class _HudButtonState extends State<_HudButton> {
+  bool _down = false;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    void draw(Color c, Offset o) {
-      final stroke = Paint()
-        ..color = c
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..isAntiAlias = false;
-      final fill = Paint()
-        ..color = c
-        ..style = PaintingStyle.fill
-        ..isAntiAlias = false;
+  Widget build(BuildContext context) {
+    final color = widget.on ? OsdColors.cyan : _kLedOff;
 
-      canvas.drawRect(const Rect.fromLTWH(1, 1, 28, 14).shift(o), stroke);
-      canvas.drawRect(const Rect.fromLTWH(30, 5, 3, 6).shift(o), fill);
-      for (var i = 0; i < blocks; i++) {
-        canvas.drawRect(Rect.fromLTWH(4.0 + i * 6, 4, 5, 8).shift(o), fill);
-      }
-    }
-
-    draw(Colors.black, const Offset(1.5, 1.5));
-    draw(color, Offset.zero);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _down = true),
+      onTapUp: (_) => setState(() => _down = false),
+      onTapCancel: () => setState(() => _down = false),
+      onTap: widget.onTap,
+      child: Container(
+        width: 52,
+        height: 56,
+        padding: const EdgeInsets.all(4),
+        decoration: _down ? OsdBevel.pressed() : OsdBevel.raised(),
+        child: Container(
+          alignment: Alignment.center,
+          decoration: OsdBevel.inset(face: const Color(0xFF111111)),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CustomPaint(
+                  size: const Size(24, 24),
+                  painter: _PixelIconPainter(grid: _kHudGrid, color: color),
+                ),
+                const SizedBox(height: 2),
+                Text('HUD', style: OsdText.button(size: 14, color: color)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(_BatteryPainter old) =>
-      old.blocks != blocks || old.color != color;
 }
 
 class _DateResult {
