@@ -46,6 +46,13 @@ String vintageLines({required bool vertical}) {
   return '$grid,${_glitchBoxes(vertical)}';
 }
 
+/// Mezcla un siseo de fondo: entra por [aa] y sale por [a].
+String _withHiss(String effect, String color, double level) =>
+    '[aa]$effect[fx];'
+    'anoisesrc=r=44100:c=$color:a=$level,'
+    'aformat=sample_fmts=fltp:channel_layouts=stereo[hiss];'
+    '[fx][hiss]amix=inputs=2:duration=first:normalize=0[a]';
+
 extension ViewFilterX on ViewFilter {
   String get label {
     switch (this) {
@@ -213,6 +220,43 @@ extension ViewFilterX on ViewFilter {
   String? get videoChain => this == ViewFilter.lowRes3
       ? '$ffmpegChain,fps=7,fps=30'
       : ffmpegChain;
+
+  /// Efecto de audio del video. Entra por [aa] y sale por [a].
+  String? get audioGraph {
+    switch (this) {
+      case ViewFilter.normal:
+      case ViewFilter.night:
+      case ViewFilter.sepia:
+      case ViewFilter.bw:
+        return null;
+      // Cinta vieja: sin graves ni agudos, tono que tiembla y siseo.
+      case ViewFilter.vintage:
+        return _withHiss(
+          'highpass=f=220,lowpass=f=4500,vibrato=f=5:d=0.15',
+          'pink',
+          0.025,
+        );
+      case ViewFilter.lowRes1:
+        return '[aa]aresample=16000,lowpass=f=6000,aresample=44100[a]';
+      case ViewFilter.lowRes2:
+        return '[aa]highpass=f=200,aresample=11025,'
+            'acrusher=bits=9:mode=log:mix=0.5,aresample=44100[a]';
+      // Como llamada con mala senal, con pequenos cortes.
+      case ViewFilter.lowRes3:
+        return '[aa]highpass=f=350,lowpass=f=2800,aresample=8000,'
+            'acrusher=bits=6:mode=log:mix=0.7,'
+            "volume='if(lt(mod(t,0.43),0.36),1,0.2)':eval=frame,"
+            'aresample=44100[a]';
+      // Sonido de videojuego de 8 bits.
+      case ViewFilter.pixel:
+        return '[aa]acrusher=bits=6:samples=8:mode=lin:mix=0.85,'
+            'lowpass=f=7000[a]';
+      case ViewFilter.noise1:
+        return _withHiss('highpass=f=150,lowpass=f=5000', 'white', 0.06);
+      case ViewFilter.noise2:
+        return _withHiss('lowpass=f=9000', 'white', 0.02);
+    }
+  }
 
   Widget wrapPreview(Widget child, {bool sideways = false}) {
     Widget out = child;

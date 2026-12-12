@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/ffprobe_kit.dart';
@@ -84,6 +85,28 @@ class VideoMerger {
 
   static int _even(int value) => value.isOdd ? value - 1 : value;
 
+  /// La app esta bloqueada en vertical, asi que si el cuadro salio vertical
+  /// con el celular acostado, hay que girarlo.
+  static String? _turnFor(_VideoSize size, int quarter) {
+    if (quarter.isEven || size.height <= size.width) return null;
+    return quarter == 1 ? 'transpose=2' : 'transpose=1';
+  }
+
+  /// Tamano real de una foto, ya con la orientacion EXIF aplicada.
+  static Future<_VideoSize?> _photoSize(String path) async {
+    try {
+      final codec =
+          await ui.instantiateImageCodec(await File(path).readAsBytes());
+      final frame = await codec.getNextFrame();
+      final size = _VideoSize(frame.image.width, frame.image.height);
+      frame.image.dispose();
+      codec.dispose();
+      return size;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static String _resolveChain(
     String chain,
     int width,
@@ -115,6 +138,8 @@ class VideoMerger {
     required String output,
     String? colorChain,
     String? hudPattern,
+    String? audioGraph,
+    List<String?> turns = const [],
   }) {
     final args = <String>['-y'];
     for (final clip in clips) {
@@ -128,7 +153,8 @@ class VideoMerger {
     final labels = StringBuffer();
     for (var i = 0; i < clips.length; i++) {
       filters.write(
-        '[$i:v]scale=${size.width}:${size.height}'
+        '[$i:v]${i < turns.length && turns[i] != null ? '${turns[i]},' : ''}'
+        'scale=${size.width}:${size.height}'
         ':force_original_aspect_ratio=increase,'
         'crop=${size.width}:${size.height},setsar=1,fps=$_fps,'
         'format=yuv420p[v$i];',
@@ -141,9 +167,11 @@ class VideoMerger {
     }
 
     if (colorChain == null && hudPattern == null) {
-      filters.write('${labels}concat=n=${clips.length}:v=1:a=1[v][a]');
+      final a = audioGraph == null ? 'a' : 'aa';
+      filters.write('${labels}concat=n=${clips.length}:v=1:a=1[v][$a]');
     } else {
-      filters.write('${labels}concat=n=${clips.length}:v=1:a=1[cc][a]');
+      final a = audioGraph == null ? 'a' : 'aa';
+      filters.write('${labels}concat=n=${clips.length}:v=1:a=1[cc][$a]');
       var label = 'cc';
       if (colorChain != null) {
         final out = hudPattern == null ? 'v' : 'cf';
@@ -157,6 +185,8 @@ class VideoMerger {
         );
       }
     }
+
+    if (audioGraph != null) filters.write(';$audioGraph');
 
     final bitrate =
         (size.area * _fps * 0.18).round().clamp(4000000, 60000000).toInt();
@@ -222,17 +252,25 @@ class VideoMerger {
     List<String> clips, {
     String? colorChain,
     HudSource? hud,
-    bool sideways = false,
+    String? audioGraph,
+    int quarter = 0,
   }) async {
     if (clips.isEmpty) return null;
-    if (clips.length == 1 && colorChain == null && hud == null) {
+    if (clips.length == 1 &&
+        colorChain == null &&
+        hud == null &&
+        audioGraph == null) {
       return clips.first;
     }
 
     var best = _fallbackSize;
     var bestArea = 0;
+    final turns = <String?>[];
     for (final clip in clips) {
-      final size = await _probe(clip);
+      var size = await _probe(clip);
+      final turn = size == null ? null : _turnFor(size, quarter);
+      turns.add(turn);
+      if (turn != null) size = _VideoSize(size!.height, size.width);
       if (size != null && size.area > bestArea) {
         best = size;
         bestArea = size.area;
@@ -241,7 +279,7 @@ class VideoMerger {
     final size = _VideoSize(_even(best.width), _even(best.height));
     final resolvedChain = colorChain == null
         ? null
-        : _resolveChain(colorChain, size.width, size.height, sideways);
+        : _resolveChain(colorChain, size.width, size.height, quarter.isOdd);
 
     Directory? hudDir;
     if (hud != null) {
@@ -269,6 +307,8 @@ class VideoMerger {
           output: output,
           colorChain: resolvedChain,
           hudPattern: hudPattern,
+          turns: turns,
+          audioGraph: audioGraph,
         );
         try {
           final session = await FFmpegKit.executeWithArguments(args);
@@ -313,37 +353,41 @@ class VideoMerger {
     String input,
     String? colorChain, {
     HudSnapshot? hud,
-    bool sideways = false,
+    int quarter = 0,
   }) async {
-    if (colorChain == null && hud == null) return null;
+    if (colorChain == null && hud == null && quarter.isEven) return null;
 
     final dir = await getTemporaryDirectory();
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final output = '${dir.path}/kokimera_photo_$stamp.jpg';
 
-    final needsSize = hud != null || (colorChain?.contains('{') ?? false);
-    final probed = needsSize ? await _probe(input) : null;
-    var size = probed;
-    String? shrink;
-    if (probed != null) {
-      final longSide = math.max(probed.width, probed.height);
+    var size = await _photoSize(input) ?? await _probe(input);
+    final steps = <String>[];
+    if (size != null) {
+      final turn = _turnFor(size, quarter);
+      if (turn != null) {
+        steps.add(turn);
+        size = _VideoSize(size.height, size.width);
+      }
+      final longSide = math.max(size.width, size.height);
       if (longSide > _photoMaxSide) {
         final k = _photoMaxSide / longSide;
-        final w = _even((probed.width * k).round());
-        final h = _even((probed.height * k).round());
+        final w = _even((size.width * k).round());
+        final h = _even((size.height * k).round());
         size = _VideoSize(w, h);
-        shrink = 'scale=$w:$h:flags=bilinear';
+        steps.add('scale=$w:$h:flags=bilinear');
       }
     }
     var chain = colorChain;
     if (chain != null && chain.contains('{')) {
       chain = size == null
           ? null
-          : _resolveChain(chain, size.width, size.height, sideways);
+          : _resolveChain(chain, size.width, size.height, quarter.isOdd);
     }
-    final head = shrink == null
-        ? chain
-        : (chain == null ? shrink : '$shrink,$chain');
+    // LOWRES 3: el corte de cuadros no aplica a una foto.
+    chain = chain?.replaceAll(RegExp(r',fps=\d+'), '');
+    if (chain != null) steps.add(chain);
+    final head = steps.isEmpty ? null : steps.join(',');
 
     String? hudPath;
     if (hud != null) {
@@ -385,13 +429,13 @@ class VideoMerger {
         output,
       ]);
     }
-    if (chain != null) {
+    if (head != null) {
       attempts.add([
         '-y',
         '-i',
         input,
         '-vf',
-        head ?? chain,
+        head,
         '-frames:v',
         '1',
         '-q:v',

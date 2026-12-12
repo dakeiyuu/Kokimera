@@ -44,7 +44,7 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
 
   void _onTilt() {
     if (!mounted) return;
-    context.read<CameraService>().sideways = _tilt.quarterTurns.isOdd;
+    context.read<CameraService>().quarter = _tilt.quarterTurns;
     setState(() {});
   }
 

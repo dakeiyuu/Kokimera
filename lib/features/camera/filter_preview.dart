@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
@@ -48,35 +49,44 @@ class _FilterPreviewState extends State<FilterPreview>
   final ValueNotifier<int> _frame = ValueNotifier<int>(0);
   Ticker? _ticker;
   ui.Image? _noise;
-  ui.FragmentShader? _pixelShader;
-
-  static Future<ui.FragmentProgram>? _pixelProgram;
+  final GlobalKey _boundary = GlobalKey();
+  ui.Image? _pixels;
 
   @override
   void initState() {
     super.initState();
-    if (widget.animated) {
+    if (widget.animated || widget.pixelCells > 0) {
+      var last = -1;
       _ticker = createTicker((elapsed) {
-        _frame.value = elapsed.inMilliseconds ~/ 66;
+        final tick = elapsed.inMilliseconds ~/ 66;
+        if (tick == last) return;
+        last = tick;
+        _frame.value = tick;
+        if (widget.pixelCells > 0) _grabPixels();
       })..start();
     }
     if (widget.noiseAlpha > 0) {
       _loadNoise();
     }
-    if (widget.pixelCells > 0 && ui.ImageFilter.isShaderFilterSupported) {
-      _loadPixelShader();
-    }
   }
 
-  Future<void> _loadPixelShader() async {
-    final program = await (_pixelProgram ??=
-        ui.FragmentProgram.fromAsset('shaders/pixelate.frag'));
-    if (!mounted) return;
-    // Los floats 0 y 1 (tamano) los pone el motor.
-    final shader = program.fragmentShader()
-      ..setFloat(2, widget.pixelCells)
-      ..setFloat(3, widget.pixelLevels);
-    setState(() => _pixelShader = shader);
+  /// Toma la vista de la camara en chiquito para luego estirarla.
+  void _grabPixels() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final object = _boundary.currentContext?.findRenderObject();
+      if (object is! RenderRepaintBoundary || object.size.isEmpty) return;
+      try {
+        final image = object.toImageSync(
+          pixelRatio: widget.pixelCells / object.size.shortestSide,
+        );
+        final old = _pixels;
+        setState(() => _pixels = image);
+        old?.dispose();
+      } catch (_) {
+        // Todavia no se pinta: se intenta en el siguiente cuadro.
+      }
+    });
   }
 
   Future<void> _loadNoise() async {
@@ -89,18 +99,26 @@ class _FilterPreviewState extends State<FilterPreview>
   void dispose() {
     _ticker?.dispose();
     _frame.dispose();
-    _pixelShader?.dispose();
+    _pixels?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     Widget base = widget.child;
-    final shader = _pixelShader;
-    if (shader != null) {
-      base = ImageFiltered(
-        imageFilter: ui.ImageFilter.shader(shader),
-        child: base,
+    if (widget.pixelCells > 0) {
+      final pixels = _pixels;
+      base = Stack(
+        fit: StackFit.expand,
+        children: [
+          RepaintBoundary(key: _boundary, child: widget.child),
+          if (pixels != null)
+            RawImage(
+              image: pixels,
+              fit: BoxFit.fill,
+              filterQuality: FilterQuality.none,
+            ),
+        ],
       );
     }
     if (widget.blur > 0) {
