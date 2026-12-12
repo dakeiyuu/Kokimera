@@ -1,27 +1,22 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// Paleta 2000-2010: plastico plateado, azul acero, acentos chicle y lima.
 class OsdColors {
   OsdColors._();
 
-  // Carcasa / botones
   static const Color plastic = Color(0xFFD4D0C8);
   static const Color steelBlue = Color(0xFF3A6EA5);
   static const Color bubblegum = Color(0xFFFF69B4);
   static const Color lime = Color(0xFFA4C639);
 
-  // Biseles estilo Windows XP / Win9x
   static const Color bevelLight = Color(0xFFFFFFFF);
   static const Color bevelMid = Color(0xFF808080);
   static const Color bevelDark = Color(0xFF404040);
 
-  // OSD
   static const Color osdWhite = Color(0xFFFFFFFF);
   static const Color osdBlack = Color(0xFF000000);
   static const Color recRed = Color(0xFFFF1A1A);
 
-  // Colores para texto personalizado (Fase 5)
   static const Color camcorderYellow = Color(0xFFFFE600);
   static const Color pastelPink = Color(0xFFFFB6D9);
   static const Color cyan = Color(0xFF00FFFF);
@@ -37,14 +32,11 @@ class OsdColors {
   ];
 }
 
-/// Fuentes bitmap/OSD disponibles.
 enum OsdFont { vt323, pressStart2P, silkscreen, courierPrime }
 
 class OsdText {
   OsdText._();
 
-  /// Estilo OSD con sombra dura (offset 1.5, blur 0) para leerse sobre
-  /// cualquier fondo. Con [outline] = true agrega contorno de 4 lados.
   static TextStyle style({
     OsdFont font = OsdFont.vt323,
     double size = 22,
@@ -82,7 +74,6 @@ class OsdText {
     }
   }
 
-  /// Texto para botones fisicos (sin sombra blanca, oscuro sobre plastico).
   static TextStyle button({double size = 18, Color color = OsdColors.osdBlack}) {
     return GoogleFonts.vt323(
       fontSize: size,
@@ -93,7 +84,6 @@ class OsdText {
   }
 }
 
-/// Decoraciones de boton fisico: bisel de 2px + sombra dura, sin redondeo.
 class OsdBevel {
   OsdBevel._();
 
@@ -124,13 +114,11 @@ class OsdBevel {
     );
   }
 
-  /// Pantallita tipo LCD / panel hundido.
   static BoxDecoration inset({Color face = const Color(0xFF1B1B1B)}) {
     return pressed(face: face);
   }
 }
 
-/// Thumb cuadrado biselado para sliders (dial de linterna, texto, etc.).
 class _SquareBevelThumb extends SliderComponentShape {
   const _SquareBevelThumb();
 

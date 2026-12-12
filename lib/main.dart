@@ -28,7 +28,6 @@ class KokimeraApp extends StatelessWidget {
   }
 }
 
-/// Pide camara + microfono + acceso a galeria antes de abrir el visor.
 class PermissionGate extends StatefulWidget {
   const PermissionGate({super.key});
 
@@ -99,8 +98,6 @@ class _PermissionGateState extends State<PermissionGate> {
   }
 }
 
-/// Boton fisico simulado para la pantalla de permisos: bisel 2px, sombra
-/// dura, se "hunde" al presionar.
 class _RetroButton extends StatefulWidget {
   const _RetroButton({
     required this.label,

@@ -1,31 +1,30 @@
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
+import 'package:kokimera_v1/features/camera/view_filter.dart';
 
 enum CaptureMode { photo, video }
 
-/// Maneja el CameraController: init, cambio de camara, foto y video.
-/// Siempre usa ResolutionPreset.max para conservar la nitidez nativa.
-///
-/// Mientras se graba:
-/// - [takePhoto] saca una foto sin detener el video.
-/// - [switchCamera] cierra el clip actual (lo guarda en galeria), cambia de
-///   camara y arranca un clip nuevo. La "sesion" de grabacion sigue activa
-///   y el cronometro no se reinicia.
 class CameraService extends ChangeNotifier {
+  static const MethodChannel _torchChannel = MethodChannel('kokimera/torch');
+  static const int torchMaxLevel = 3;
+
   List<CameraDescription> _cameras = [];
   CameraController? _controller;
   int _cameraIndex = 0;
   CaptureMode _mode = CaptureMode.photo;
 
-  /// Sesion de grabacion. Sigue en true durante un flip para que la UI no
-  /// parpadee.
   bool _isRecording = false;
   bool _busy = false;
   bool _flipping = false;
   DateTime? _recordingStartedAt;
   int _clipsSaved = 0;
   String? _error;
+  ViewFilter _filter = ViewFilter.normal;
+  double _exposureOffset = 0;
+  int _torchLevel = 0;
+  bool _torchGraded = false;
 
   CameraController? get controller => _controller;
   CaptureMode get mode => _mode;
@@ -34,17 +33,22 @@ class CameraService extends ChangeNotifier {
   bool get isReady => _controller?.value.isInitialized ?? false;
   String? get error => _error;
 
-  /// Momento en que arranco la sesion de grabacion (null si no graba).
+  ViewFilter get filter => _filter;
+
+  double get exposureOffset => _exposureOffset;
+
+  int get torchLevel => _torchLevel;
+
+  bool get torchGraded => _torchGraded;
+
   DateTime? get recordingStartedAt => _recordingStartedAt;
 
-  /// Clips guardados en la sesion actual / la ultima sesion.
   int get clipsSaved => _clipsSaved;
 
   bool get isFront =>
       _cameras.isNotEmpty &&
       _cameras[_cameraIndex].lensDirection == CameraLensDirection.front;
 
-  /// Busca las camaras y arranca con la trasera.
   Future<void> init() async {
     try {
       _cameras = await availableCameras();
@@ -83,10 +87,77 @@ class CameraService extends ChangeNotifier {
       await controller.initialize();
       _controller = controller;
       _error = null;
+      await _applyExposure();
+      await _applyTorch();
     } on CameraException catch (e) {
       await controller.dispose();
       _error = 'CAMERA ERR: ${e.code}';
     }
+    notifyListeners();
+  }
+
+  Future<void> _applyExposure() async {
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    try {
+      if (_filter.boostsExposure) {
+        final max = await c.getMaxExposureOffset();
+        await c.setExposureOffset(max);
+        _exposureOffset = max;
+      } else {
+        await c.setExposureOffset(0);
+        _exposureOffset = 0;
+      }
+    } on CameraException {
+      _exposureOffset = 0;
+    }
+  }
+
+  Future<void> setFilter(ViewFilter filter) async {
+    if (_filter == filter) return;
+    _filter = filter;
+    notifyListeners();
+    await _applyExposure();
+    notifyListeners();
+  }
+
+  Future<void> nextFilter() => setFilter(_filter.next);
+
+  Future<bool> _nativeTorch(int level) async {
+    try {
+      final ok = await _torchChannel
+          .invokeMethod<bool>('setLevel', <String, int>{'level': level});
+      return ok ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<void> _applyTorch() async {
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    if (isFront) _torchLevel = 0;
+    final level = _torchLevel;
+    final native = await _nativeTorch(level);
+    _torchGraded = native && level > 0;
+    try {
+      if (level > 0 && !native) {
+        await c.setFlashMode(FlashMode.torch);
+      } else {
+        await c.setFlashMode(FlashMode.off);
+      }
+    } on CameraException {
+      _torchGraded = false;
+    }
+  }
+
+  Future<void> cycleTorch() async {
+    if (_controller == null || isFront) return;
+    _torchLevel = (_torchLevel + 1) % (torchMaxLevel + 1);
+    notifyListeners();
+    await _applyTorch();
     notifyListeners();
   }
 
@@ -101,8 +172,6 @@ class CameraService extends ChangeNotifier {
     _recordingStartedAt = null;
   }
 
-  /// Cambia entre trasera y frontal. Si esta grabando, parte el video en
-  /// dos clips (el primero se guarda solo en galeria).
   Future<void> switchCamera() async {
     if (_busy || _cameras.length < 2) return;
     _busy = true;
@@ -131,7 +200,6 @@ class CameraService extends ChangeNotifier {
     _flipping = true;
     notifyListeners();
     try {
-      // 1) Cerrar y guardar el clip actual.
       try {
         final file = await current.stopVideoRecording();
         await Gal.putVideo(file.path);
@@ -146,7 +214,6 @@ class CameraService extends ChangeNotifier {
         return;
       }
 
-      // 2) Cambiar de camara.
       _advanceCameraIndex();
       await _startController(_cameras[_cameraIndex]);
       final next = _controller;
@@ -155,7 +222,6 @@ class CameraService extends ChangeNotifier {
         return;
       }
 
-      // 3) Arrancar el clip nuevo.
       try {
         await next.startVideoRecording();
         _error = null;
@@ -174,8 +240,6 @@ class CameraService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Toma una foto y la guarda en la galeria. Tambien funciona mientras se
-  /// graba video. Devuelve la ruta o null.
   Future<String?> takePhoto() async {
     final c = _controller;
     if (c == null || !c.value.isInitialized || _busy) {
@@ -200,8 +264,6 @@ class CameraService extends ChangeNotifier {
     }
   }
 
-  /// Inicia o detiene la grabacion. Al detener, guarda en galeria y
-  /// devuelve la ruta (null al iniciar o si falla).
   Future<String?> toggleRecording() async {
     final c = _controller;
     if (c == null || !c.value.isInitialized || _busy) return null;
@@ -236,7 +298,6 @@ class CameraService extends ChangeNotifier {
     }
   }
 
-  /// Libera la camara cuando la app pasa a segundo plano.
   Future<void> pause() async {
     if (_isRecording) {
       try {
@@ -248,13 +309,13 @@ class CameraService extends ChangeNotifier {
       } catch (_) {}
       _endRecordingSession();
     }
+    await _nativeTorch(0);
     final old = _controller;
     _controller = null;
     notifyListeners();
     await old?.dispose();
   }
 
-  /// Reabre la camara al volver a primer plano.
   Future<void> resume() async {
     if (_controller != null || _cameras.isEmpty) return;
     await _startController(_cameras[_cameraIndex]);
@@ -262,6 +323,7 @@ class CameraService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _nativeTorch(0);
     _controller?.dispose();
     super.dispose();
   }

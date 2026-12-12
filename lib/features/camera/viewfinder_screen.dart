@@ -6,60 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:kokimera_v1/core/theme/osd_theme.dart';
 import 'package:kokimera_v1/features/camera/camera_service.dart';
+import 'package:kokimera_v1/features/camera/view_filter.dart';
 import 'package:kokimera_v1/services/device_tilt.dart';
 import 'package:provider/provider.dart';
 
-/// Filtros del visor. En esta fase solo afectan el preview; el efecto real
-/// en la foto/video y la exposicion del modo NIGHT llegan en fases 5 y 7.
-enum ViewFilter { normal, night, sepia, bw }
-
-extension _ViewFilterX on ViewFilter {
-  String get label {
-    switch (this) {
-      case ViewFilter.normal:
-        return 'NORMAL';
-      case ViewFilter.night:
-        return 'NIGHT';
-      case ViewFilter.sepia:
-        return 'SEPIA';
-      case ViewFilter.bw:
-        return 'B&W';
-    }
-  }
-
-  ColorFilter? get colorFilter {
-    switch (this) {
-      case ViewFilter.normal:
-        return null;
-      case ViewFilter.night:
-        return const ColorFilter.matrix(<double>[
-          0.55, 0.25, 0.05, 0, 0, //
-          0.20, 0.95, 0.10, 0, 12, //
-          0.10, 0.15, 0.40, 0, 0, //
-          0, 0, 0, 1, 0,
-        ]);
-      case ViewFilter.sepia:
-        return const ColorFilter.matrix(<double>[
-          0.393, 0.769, 0.189, 0, 0, //
-          0.349, 0.686, 0.168, 0, 0, //
-          0.272, 0.534, 0.131, 0, 0, //
-          0, 0, 0, 1, 0,
-        ]);
-      case ViewFilter.bw:
-        return const ColorFilter.matrix(<double>[
-          0.2126, 0.7152, 0.0722, 0, 0, //
-          0.2126, 0.7152, 0.0722, 0, 0, //
-          0.2126, 0.7152, 0.0722, 0, 0, //
-          0, 0, 0, 1, 0,
-        ]);
-    }
-  }
-
-  ViewFilter get next => ViewFilter.values[(index + 1) % ViewFilter.values.length];
-}
-
-/// Visor completo: preview a pantalla completa, HUD estilo camcorder,
-/// barra negra inferior (en reposo) y botones flotantes (al grabar).
 class ViewfinderScreen extends StatefulWidget {
   const ViewfinderScreen({super.key});
 
@@ -71,7 +21,6 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
     with WidgetsBindingObserver {
   static const double _barContentHeight = 112;
 
-  ViewFilter _filter = ViewFilter.normal;
   DateTime? _dateOverride;
   bool _photoLit = false;
   final DeviceTilt _tilt = DeviceTilt();
@@ -160,6 +109,18 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
     _toast(path != null ? 'PHOTO SAVED' : (s.error ?? 'ERROR'));
   }
 
+  Future<void> _onFlash(CameraService s) async {
+    await s.cycleTorch();
+    final level = s.torchLevel;
+    if (level == 0) {
+      _toast('FLASH OFF');
+    } else if (s.torchGraded) {
+      _toast('FLASH $level');
+    } else {
+      _toast('FLASH ON');
+    }
+  }
+
   Future<void> _onFlip(CameraService s) async {
     final wasRecording = s.isRecording;
     await s.switchCamera();
@@ -195,7 +156,6 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
       child: FittedBox(
         fit: BoxFit.cover,
         child: SizedBox(
-          // Portrait: el previewSize viene en landscape.
           width: size.height,
           height: size.width,
           child: CameraPreview(c),
@@ -203,7 +163,7 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
       ),
     );
 
-    final filter = _filter.colorFilter;
+    final filter = s.filter.colorFilter;
     if (filter != null) {
       preview = ColorFiltered(colorFilter: filter, child: preview);
     }
@@ -254,6 +214,8 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
     final recording = s.isRecording;
     final padBottom = MediaQuery.of(context).padding.bottom;
     final barHeight = _barContentHeight + padBottom;
+    final padTop = MediaQuery.of(context).padding.top;
+    final flashTop = (padTop > 24 ? padTop : 24.0) + 22;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -261,7 +223,6 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
         fit: StackFit.expand,
         children: [
           _buildPreview(s),
-          // HUD sobre el area visible: sin la barra al grabar ocupa todo.
           Positioned.fill(
             bottom: recording ? 0 : barHeight,
             child: _OsdHud(
@@ -273,6 +234,21 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
               onEditDate: _editDate,
             ),
           ),
+          if (!s.isFront && s.isReady)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: flashTop,
+              child: Center(
+                child: _TurnedByDevice(
+                  turns: _tilt.turns,
+                  child: _FlashButton(
+                    level: s.torchLevel,
+                    onTap: () => _onFlash(s),
+                  ),
+                ),
+              ),
+            ),
           if (recording)
             Positioned(
               left: 0,
@@ -290,12 +266,12 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
                 turns: _tilt.turns,
                 bottomPad: padBottom,
                 mode: s.mode,
-                filter: _filter,
+                filter: s.filter,
                 onMode: () => s.setMode(s.mode == CaptureMode.photo
                     ? CaptureMode.video
                     : CaptureMode.photo),
                 onShutter: () => _onShutter(s),
-                onFilter: () => setState(() => _filter = _filter.next),
+                onFilter: s.nextFilter,
                 onFlip: () => _onFlip(s),
               ),
             ),
@@ -305,12 +281,9 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
   }
 }
 
-/// Gira su hijo en el lugar (alrededor de su centro) con una animacion corta
-/// para que se vea derecho cuando el celular esta girado.
 class _TurnedByDevice extends StatelessWidget {
   const _TurnedByDevice({required this.turns, required this.child});
 
-  /// Cuartos de vuelta acumulados en sentido horario (ver DeviceTilt.turns).
   final int turns;
   final Widget child;
 
@@ -324,10 +297,6 @@ class _TurnedByDevice extends StatelessWidget {
     );
   }
 }
-
-// ---------------------------------------------------------------------------
-// Barra negra inferior (solo en reposo)
-// ---------------------------------------------------------------------------
 
 class _BottomBar extends StatelessWidget {
   const _BottomBar({
@@ -412,7 +381,6 @@ class _BottomBar extends StatelessWidget {
   }
 }
 
-/// Boton fisico simulado: bisel 2px, sombra dura, se "hunde" al presionar.
 class _BevelButton extends StatefulWidget {
   const _BevelButton({
     required this.label,
@@ -481,10 +449,6 @@ class _BevelButtonState extends State<_BevelButton> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Botones flotantes con "lucesita" (solo al grabar)
-// ---------------------------------------------------------------------------
-
 enum _LedIcon { stop, photo, flip }
 
 const List<String> _kStopGrid = [
@@ -521,9 +485,80 @@ const List<String> _kFlipGrid = [
 
 const Color _kLedOff = Color(0xFF3C3C3C);
 
-/// Boton plateado con una ventanita oscura donde el icono esta apagado y se
-/// prende (color brillante) al presionar o cuando esta activo, como el LED de
-/// una camara antigua.
+const List<String> _kBoltGrid = [
+  '...1111',
+  '..1111.',
+  '.1111..',
+  '111111.',
+  '..111..',
+  '.111...',
+  '.11....',
+  '.1.....',
+];
+
+class _FlashButton extends StatefulWidget {
+  const _FlashButton({required this.level, required this.onTap});
+
+  final int level;
+  final VoidCallback onTap;
+
+  @override
+  State<_FlashButton> createState() => _FlashButtonState();
+}
+
+class _FlashButtonState extends State<_FlashButton> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = widget.level > 0;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _down = true),
+      onTapUp: (_) => setState(() => _down = false),
+      onTapCancel: () => setState(() => _down = false),
+      onTap: widget.onTap,
+      child: Container(
+        width: 52,
+        height: 56,
+        padding: const EdgeInsets.all(4),
+        decoration: _down ? OsdBevel.pressed() : OsdBevel.raised(),
+        child: Container(
+          decoration: OsdBevel.inset(face: const Color(0xFF111111)),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CustomPaint(
+                size: const Size(22, 22),
+                painter: _PixelIconPainter(
+                  grid: _kBoltGrid,
+                  color: on ? OsdColors.camcorderYellow : _kLedOff,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (var i = 1; i <= CameraService.torchMaxLevel; i++)
+                    Container(
+                      width: 8,
+                      height: 5,
+                      margin: const EdgeInsets.symmetric(horizontal: 1),
+                      color: widget.level >= i
+                          ? OsdColors.camcorderYellow
+                          : _kLedOff,
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _LedButton extends StatefulWidget {
   const _LedButton({
     required this.icon,
@@ -607,7 +642,6 @@ class _LedButtonState extends State<_LedButton> {
   }
 }
 
-/// Dibuja un icono pixel-art (grid de '1' y '.') sin antialias.
 class _PixelIconPainter extends CustomPainter {
   const _PixelIconPainter({required this.grid, required this.color});
 
@@ -642,10 +676,6 @@ class _PixelIconPainter extends CustomPainter {
       old.color != color || old.grid != grid;
 }
 
-// ---------------------------------------------------------------------------
-// HUD estilo camcorder
-// ---------------------------------------------------------------------------
-
 class _OsdHud extends StatefulWidget {
   const _OsdHud({
     required this.quarterTurns,
@@ -656,8 +686,6 @@ class _OsdHud extends StatefulWidget {
     required this.onEditDate,
   });
 
-  /// Cuartos de vuelta horarios para dejar los bloques derechos. Cada bloque
-  /// gira anclado a su esquina, asi que nunca se sale de la pantalla.
   final int quarterTurns;
   final bool recording;
   final DateTime? startedAt;
@@ -699,7 +727,6 @@ class _OsdHudState extends State<_OsdHud> {
       final level = await _battery.batteryLevel;
       if (mounted) setState(() => _batteryLevel = level);
     } catch (_) {
-      // Sin acceso a la bateria: se queda con el ultimo valor.
     }
   }
 
@@ -711,7 +738,7 @@ class _OsdHudState extends State<_OsdHud> {
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
-    final blinkOn = (_tick ~/ 2) % 2 == 0; // 500 ms on / 500 ms off
+    final blinkOn = (_tick ~/ 2) % 2 == 0;
     final startedAt = widget.startedAt;
     final elapsed = startedAt == null ? Duration.zero : now.difference(startedAt);
     final date = widget.dateOverride ?? now;
@@ -730,7 +757,6 @@ class _OsdHudState extends State<_OsdHud> {
 
     return Stack(
       children: [
-        // Esquinas de encuadre [ ]
         Positioned.fill(
           child: IgnorePointer(
             child: CustomPaint(
@@ -741,7 +767,6 @@ class _OsdHudState extends State<_OsdHud> {
           ),
         ),
 
-        // Arriba izquierda: STBY / REC + contador
         Positioned(
           left: 32,
           top: textTop,
@@ -788,7 +813,6 @@ class _OsdHudState extends State<_OsdHud> {
           ),
         ),
 
-        // Arriba derecha: bateria en bloques + SP
         Positioned(
           right: 32,
           top: textTop,
@@ -813,7 +837,6 @@ class _OsdHudState extends State<_OsdHud> {
           ),
         ),
 
-        // Abajo derecha: hora + fecha (la fecha se edita tocando)
         Positioned(
           right: 32,
           bottom: widget.dateBottom,
@@ -838,7 +861,6 @@ class _OsdHudState extends State<_OsdHud> {
   }
 }
 
-/// Cuatro esquinas de encuadre [ ] con sombra dura.
 class _FramePainter extends CustomPainter {
   const _FramePainter({required this.inset});
 
@@ -880,7 +902,6 @@ class _FramePainter extends CustomPainter {
   bool shouldRepaint(_FramePainter old) => old.inset != inset;
 }
 
-/// Bateria de 4 bloques con sombra dura.
 class _BatteryPainter extends CustomPainter {
   const _BatteryPainter({required this.blocks, required this.color});
 
@@ -916,14 +937,9 @@ class _BatteryPainter extends CustomPainter {
       old.blocks != blocks || old.color != color;
 }
 
-// ---------------------------------------------------------------------------
-// Dialogo para editar la fecha del OSD
-// ---------------------------------------------------------------------------
-
 class _DateResult {
   const _DateResult(this.date);
 
-  /// null = usar la fecha real del telefono.
   final DateTime? date;
 }
 
