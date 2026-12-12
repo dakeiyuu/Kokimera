@@ -3,18 +3,25 @@
 </p>
 
 <h1 align="center">Kokimera</h1>
-A mobile camera app inspired by the handycams and digital cameras of 2000–2010. It takes photos and videos with filters, processed audio and the classic on-screen display burned into the image.
 
-Built with Flutter.
+<p align="center">
+  A mobile camera app inspired by the handycams and digital cameras of 2000–2010.<br>
+  Photos and videos with retro filters, processed audio and the classic on-screen display burned into the image.
+</p>
+
+<p align="center">Built with Flutter.</p>
 
 ## Features
 
 - Photo and video, with rear and front cameras.
+- Take photos while recording.
 - Switch cameras while recording; the clips are merged into a single video.
+- Zoom with hold-to-zoom buttons and a sliding bar.
 - Camcorder HUD: REC, timer, battery, time and date.
 - Editable date, so you can stamp your shots with any year.
 - Interface and captures adapt when you rotate the phone.
 - Flash works as a continuous light.
+- Save progress shown as a percentage, with camera and flash turned off to save battery.
 
 ## Filters
 
@@ -32,7 +39,7 @@ Built with Flutter.
 | Noise 1 | Heavy grain | Loud hiss |
 | Noise 2 | Soft grain | Soft hiss |
 
-The live preview is an approximation. The final result is processed with FFmpeg when saving.
+The live preview is an approximation. The final result is processed with FFmpeg when saving. Videos are saved as MP4 at up to 720p.
 
 ## Getting started
 
@@ -45,11 +52,13 @@ flutter pub get
 flutter run
 ```
 
-To build the APK:
+To build an APK that works on most Android phones:
 
 ```bash
-flutter build apk --release --split-per-abi
+flutter build apk --release
 ```
+
+The APK will be in `build/app/outputs/flutter-apk/app-release.apk`.
 
 The app asks for camera, microphone and gallery permissions.
 
@@ -60,8 +69,8 @@ lib/
 ├── main.dart                  Startup and permissions
 ├── core/theme/                HUD colors and typography
 ├── features/camera/
-│   ├── viewfinder_screen.dart Main screen
-│   ├── camera_service.dart    Capture and recording
+│   ├── viewfinder_screen.dart Main screen and controls
+│   ├── camera_service.dart    Capture, recording and zoom
 │   ├── view_filter.dart       Filter definitions
 │   ├── filter_preview.dart    Live effects
 │   ├── hud_renderer.dart      HUD on photos and videos
