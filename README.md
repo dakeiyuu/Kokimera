@@ -1,4 +1,3 @@
-# Kokimera
 <p align="center">
   <img src="assets/icon/kokimera.png" width="180" alt="Kokimera logo">
 </p>
