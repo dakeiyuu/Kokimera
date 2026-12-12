@@ -5,6 +5,7 @@ import 'package:ffmpeg_kit_flutter_new/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:ffmpeg_kit_flutter_new/stream_information.dart';
 import 'package:flutter/foundation.dart';
+import 'package:kokimera_v1/features/camera/hud_renderer.dart';
 import 'package:path_provider/path_provider.dart';
 
 class _VideoSize {
@@ -44,7 +45,7 @@ class VideoMerger {
   static Future<_VideoSize?> _probe(String path) async {
     try {
       final session = await FFprobeKit.getMediaInformation(path);
-      final info = await session.getMediaInformation();
+      final info = session.getMediaInformation();
       if (info == null) return null;
       final streams = info.getStreams();
       for (final stream in streams) {
@@ -66,6 +67,18 @@ class VideoMerger {
     return null;
   }
 
+  static Future<double?> _duration(String path) async {
+    try {
+      final session = await FFprobeKit.getMediaInformation(path);
+      final info = session.getMediaInformation();
+      final raw = info?.getDuration();
+      if (raw == null) return null;
+      return double.tryParse(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
   static int _even(int value) => value.isOdd ? value - 1 : value;
 
   static List<String> _encoderArgs(String encoder, int bitrate) {
@@ -78,10 +91,14 @@ class VideoMerger {
     required String encoder,
     required String output,
     String? colorChain,
+    String? hudPattern,
   }) {
     final args = <String>['-y'];
     for (final clip in clips) {
       args.addAll(['-i', clip]);
+    }
+    if (hudPattern != null) {
+      args.addAll(['-framerate', '1', '-start_number', '0', '-i', hudPattern]);
     }
 
     final filters = StringBuffer();
@@ -99,11 +116,23 @@ class VideoMerger {
       );
       labels.write('[v$i][a$i]');
     }
-    if (colorChain == null) {
+
+    if (colorChain == null && hudPattern == null) {
       filters.write('${labels}concat=n=${clips.length}:v=1:a=1[v][a]');
     } else {
-      filters.write('${labels}concat=n=${clips.length}:v=1:a=1[vc][a];');
-      filters.write('[vc]$colorChain,format=yuv420p[v]');
+      filters.write('${labels}concat=n=${clips.length}:v=1:a=1[cc][a]');
+      var label = 'cc';
+      if (colorChain != null) {
+        final out = hudPattern == null ? 'v' : 'cf';
+        filters.write(';[$label]$colorChain,format=yuv420p[$out]');
+        label = out;
+      }
+      if (hudPattern != null) {
+        filters.write(
+          ';[$label][${clips.length}:v]'
+          'overlay=0:0:format=auto:eof_action=repeat,format=yuv420p[v]',
+        );
+      }
     }
 
     final bitrate =
@@ -113,7 +142,9 @@ class VideoMerger {
     args.addAll(['-map', '[v]', '-map', '[a]']);
     args.addAll(_encoderArgs(encoder, bitrate));
     args.addAll(['-c:a', 'aac', '-b:a', '192k']);
-    args.addAll(['-movflags', '+faststart', output]);
+    args.addAll(['-movflags', '+faststart']);
+    if (hudPattern != null) args.add('-shortest');
+    args.add(output);
     return args;
   }
 
@@ -124,12 +155,55 @@ class VideoMerger {
     return ['h264_mediacodec', 'mpeg4'];
   }
 
+  static Future<Directory?> _renderHudSequence(
+    _VideoSize size,
+    HudSource hud,
+    int seconds,
+  ) async {
+    final base = await getTemporaryDirectory();
+    final folder = Directory(
+      '${base.path}/kokimera_hud_${DateTime.now().millisecondsSinceEpoch}',
+    );
+    try {
+      await folder.create(recursive: true);
+      for (var i = 0; i < seconds; i++) {
+        final bytes = await HudRenderer.png(
+          size.width,
+          size.height,
+          hud.at(i),
+        );
+        if (bytes == null) {
+          await _deleteDir(folder);
+          return null;
+        }
+        final name = i.toString().padLeft(5, '0');
+        await File('${folder.path}/hud_$name.png')
+            .writeAsBytes(bytes, flush: true);
+      }
+      return folder;
+    } catch (_) {
+      await _deleteDir(folder);
+      return null;
+    }
+  }
+
+  static Future<void> _deleteDir(Directory dir) async {
+    try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {
+      return;
+    }
+  }
+
   static Future<String?> merge(
     List<String> clips, {
     String? colorChain,
+    HudSource? hud,
   }) async {
     if (clips.isEmpty) return null;
-    if (clips.length == 1 && colorChain == null) return clips.first;
+    if (clips.length == 1 && colorChain == null && hud == null) {
+      return clips.first;
+    }
 
     var best = _fallbackSize;
     var bestArea = 0;
@@ -142,42 +216,126 @@ class VideoMerger {
     }
     final size = _VideoSize(_even(best.width), _even(best.height));
 
+    Directory? hudDir;
+    if (hud != null) {
+      var total = 0.0;
+      for (final clip in clips) {
+        total += await _duration(clip) ?? 0;
+      }
+      if (total > 0) {
+        hudDir = await _renderHudSequence(size, hud, total.ceil() + 1);
+      }
+    }
+    final hudPattern =
+        hudDir == null ? null : '${hudDir.path}/hud_%05d.png';
+
     final dir = await getTemporaryDirectory();
     final output =
         '${dir.path}/kokimera_${DateTime.now().millisecondsSinceEpoch}.mp4';
 
-    for (final encoder in _encoders()) {
-      final args = _args(
-        clips: clips,
-        size: size,
-        encoder: encoder,
-        output: output,
-        colorChain: colorChain,
-      );
-      try {
-        final session = await FFmpegKit.executeWithArguments(args);
-        final code = await session.getReturnCode();
-        final file = File(output);
-        if (ReturnCode.isSuccess(code) &&
-            await file.exists() &&
-            await file.length() > 0) {
-          return output;
+    try {
+      for (final encoder in _encoders()) {
+        final args = _args(
+          clips: clips,
+          size: size,
+          encoder: encoder,
+          output: output,
+          colorChain: colorChain,
+          hudPattern: hudPattern,
+        );
+        try {
+          final session = await FFmpegKit.executeWithArguments(args);
+          final code = await session.getReturnCode();
+          final file = File(output);
+          if (ReturnCode.isSuccess(code) &&
+              await file.exists() &&
+              await file.length() > 0) {
+            return output;
+          }
+        } catch (_) {
+          await cleanup([output]);
+          continue;
         }
-      } catch (_) {
         await cleanup([output]);
-        continue;
       }
-      await cleanup([output]);
+    } finally {
+      if (hudDir != null) await _deleteDir(hudDir);
     }
     return null;
   }
 
-  static Future<String?> filterImage(String input, String colorChain) async {
-    final dir = await getTemporaryDirectory();
-    final output =
-        '${dir.path}/kokimera_photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+  static Future<bool> _runImage(List<String> args, String output) async {
     try {
-      final session = await FFmpegKit.executeWithArguments([
+      final session = await FFmpegKit.executeWithArguments(args);
+      final code = await session.getReturnCode();
+      final file = File(output);
+      if (ReturnCode.isSuccess(code) &&
+          await file.exists() &&
+          await file.length() > 0) {
+        return true;
+      }
+    } catch (_) {
+      await cleanup([output]);
+      return false;
+    }
+    await cleanup([output]);
+    return false;
+  }
+
+  static Future<String?> filterImage(
+    String input,
+    String? colorChain, {
+    HudSnapshot? hud,
+  }) async {
+    if (colorChain == null && hud == null) return null;
+
+    final dir = await getTemporaryDirectory();
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final output = '${dir.path}/kokimera_photo_$stamp.jpg';
+
+    String? hudPath;
+    if (hud != null) {
+      final size = await _probe(input);
+      if (size != null) {
+        final bytes = await HudRenderer.png(size.width, size.height, hud);
+        if (bytes != null) {
+          final file = File('${dir.path}/kokimera_photo_hud_$stamp.png');
+          try {
+            await file.writeAsBytes(bytes, flush: true);
+            hudPath = file.path;
+          } catch (_) {
+            hudPath = null;
+          }
+        }
+      }
+    }
+
+    final attempts = <List<String>>[];
+    if (hudPath != null) {
+      final graph = colorChain == null
+          ? '[0:v][1:v]overlay=0:0:format=auto[o]'
+          : '[0:v]$colorChain[c];[c][1:v]overlay=0:0:format=auto[o]';
+      attempts.add([
+        '-y',
+        '-i',
+        input,
+        '-i',
+        hudPath,
+        '-filter_complex',
+        graph,
+        '-map',
+        '[o]',
+        '-frames:v',
+        '1',
+        '-q:v',
+        '2',
+        '-pix_fmt',
+        'yuvj420p',
+        output,
+      ]);
+    }
+    if (colorChain != null) {
+      attempts.add([
         '-y',
         '-i',
         input,
@@ -189,18 +347,15 @@ class VideoMerger {
         '2',
         output,
       ]);
-      final code = await session.getReturnCode();
-      final file = File(output);
-      if (ReturnCode.isSuccess(code) &&
-          await file.exists() &&
-          await file.length() > 0) {
-        return output;
-      }
-    } catch (_) {
-      await cleanup([output]);
-      return null;
     }
-    await cleanup([output]);
+
+    try {
+      for (final args in attempts) {
+        if (await _runImage(args, output)) return output;
+      }
+    } finally {
+      if (hudPath != null) await cleanup([hudPath]);
+    }
     return null;
   }
 
