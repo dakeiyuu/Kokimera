@@ -66,6 +66,10 @@ class CameraService extends ChangeNotifier {
 
   double get zoom => _zoom;
 
+  double get minZoom => _minZoom;
+
+  double get maxZoom => _maxZoom;
+
   bool get canZoom => _maxZoom > _minZoom;
 
   bool get torchGraded => _torchGraded;
@@ -166,12 +170,10 @@ class CameraService extends ChangeNotifier {
     }
   }
 
-  /// [direction] es 1 para acercar y -1 para alejar, en pasos de 0.5x.
-  Future<void> stepZoom(int direction) async {
+  Future<void> setZoom(double value) async {
     final c = _controller;
     if (c == null || !c.value.isInitialized) return;
-    final next = (((_zoom * 2).round() + direction) / 2)
-        .clamp(_minZoom, _maxZoom);
+    final next = value.clamp(_minZoom, _maxZoom);
     if (next == _zoom) return;
     _zoom = next;
     notifyListeners();

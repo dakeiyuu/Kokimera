@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:battery_plus/battery_plus.dart';
 import 'package:camera/camera.dart';
@@ -254,39 +255,12 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
               ),
             ),
           if (s.isReady && s.canZoom)
-            Positioned(
-              right: 28,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _TurnedByDevice(
-                      turns: _tilt.turns,
-                      child: _ZoomButton(
-                        grid: _kPlusGrid,
-                        onTap: () => s.stepZoom(1),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    _TurnedByDevice(
-                      turns: _tilt.turns,
-                      child: Text(
-                        '${s.zoom.toStringAsFixed(1)}x',
-                        style: OsdText.style(size: 24),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    _TurnedByDevice(
-                      turns: _tilt.turns,
-                      child: _ZoomButton(
-                        grid: _kMinusGrid,
-                        onTap: () => s.stepZoom(-1),
-                      ),
-                    ),
-                  ],
-                ),
+            Positioned.fill(
+              child: _ZoomControls(
+                service: s,
+                turns: _tilt.turns,
+                quarterTurns: _tilt.quarterTurns,
+                barBottom: (recording ? 102 + padBottom : barHeight) + 100,
               ),
             ),
           if (recording)
@@ -574,11 +548,211 @@ const List<String> _kMinusGrid = [
   '........',
 ];
 
+/// Botones + y - (se pueden dejar presionados) y la barrita deslizable.
+class _ZoomControls extends StatefulWidget {
+  const _ZoomControls({
+    required this.service,
+    required this.turns,
+    required this.quarterTurns,
+    required this.barBottom,
+  });
+
+  final CameraService service;
+  final int turns;
+  final int quarterTurns;
+  final double barBottom;
+
+  @override
+  State<_ZoomControls> createState() => _ZoomControlsState();
+}
+
+class _ZoomControlsState extends State<_ZoomControls> {
+  Timer? _hold;
+  Timer? _hide;
+  bool _showBar = false;
+
+  @override
+  void dispose() {
+    _hold?.cancel();
+    _hide?.cancel();
+    super.dispose();
+  }
+
+  void _show() {
+    _hide?.cancel();
+    if (!_showBar) setState(() => _showBar = true);
+  }
+
+  /// La barrita se esconde sola despues de un ratito.
+  void _scheduleHide() {
+    _hide?.cancel();
+    _hide = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _showBar = false);
+    });
+  }
+
+  void _step(double factor) =>
+      widget.service.setZoom(widget.service.zoom * factor);
+
+  void _press(int direction) {
+    _show();
+    final factor = direction > 0 ? 1.03 : 1 / 1.03;
+    _hold?.cancel();
+    _step(direction > 0 ? 1.08 : 1 / 1.08);
+    // Si se deja presionado, a los 250 ms empieza a moverse seguido.
+    _hold = Timer(const Duration(milliseconds: 250), () {
+      _hold = Timer.periodic(
+        const Duration(milliseconds: 40),
+        (_) => _step(factor),
+      );
+    });
+  }
+
+  void _release() {
+    _hold?.cancel();
+    _scheduleHide();
+  }
+
+  Widget _button(List<String> grid, int direction) {
+    return _TurnedByDevice(
+      turns: widget.turns,
+      child: _ZoomButton(
+        grid: grid,
+        onDown: () => _press(direction),
+        onUp: _release,
+      ),
+    );
+  }
+
+  /// Posicion en la barra (0 a 1) a nivel de zoom, en escala logaritmica.
+  void _drag(double x, double width) {
+    final s = widget.service;
+    final t = (x / width).clamp(0.0, 1.0);
+    s.setZoom(s.minZoom * math.pow(s.maxZoom / s.minZoom, t).toDouble());
+  }
+
+  Widget _bar() {
+    final s = widget.service;
+    const width = 260.0;
+    final position =
+        math.log(s.zoom / s.minZoom) / math.log(s.maxZoom / s.minZoom);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (d) {
+        _show();
+        _drag(d.localPosition.dx, width);
+      },
+      onTapUp: (_) => _scheduleHide(),
+      onHorizontalDragStart: (_) => _show(),
+      onHorizontalDragUpdate: (d) => _drag(d.localPosition.dx, width),
+      onHorizontalDragEnd: (_) => _scheduleHide(),
+      onHorizontalDragCancel: _scheduleHide,
+      child: Container(
+        color: const Color(0x99000000),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '${s.zoom.toStringAsFixed(1)}x',
+              style: OsdText.style(size: 22, color: OsdColors.camcorderYellow),
+            ),
+            const SizedBox(height: 4),
+            CustomPaint(
+              size: const Size(width, 28),
+              painter: _ZoomRulerPainter(position: position),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final quarter = widget.quarterTurns;
+    final bar = RotatedBox(quarterTurns: quarter, child: _bar());
+    return Stack(
+      children: [
+        Positioned(
+          right: 28,
+          top: 0,
+          bottom: 0,
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _button(_kPlusGrid, 1),
+                const SizedBox(height: 8),
+                _TurnedByDevice(
+                  turns: widget.turns,
+                  child: Text(
+                    '${widget.service.zoom.toStringAsFixed(1)}x',
+                    style: OsdText.style(size: 24),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _button(_kMinusGrid, -1),
+              ],
+            ),
+          ),
+        ),
+        // Acostado, la barra se pone en el lado que queda abajo.
+        if (_showBar && quarter.isEven)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: widget.barBottom,
+            child: Center(child: bar),
+          )
+        else if (_showBar)
+          Positioned(
+            top: 0,
+            bottom: 0,
+            left: quarter == 1 ? 24 : null,
+            right: quarter == 1 ? null : 92,
+            child: Center(child: bar),
+          ),
+      ],
+    );
+  }
+}
+
+class _ZoomRulerPainter extends CustomPainter {
+  const _ZoomRulerPainter({required this.position});
+
+  final double position;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final tick = Paint()
+      ..color = OsdColors.osdWhite
+      ..isAntiAlias = false;
+    for (var i = 0; i <= 26; i++) {
+      final x = i * size.width / 26;
+      final h = i % 5 == 0 ? 18.0 : 10.0;
+      canvas.drawRect(Rect.fromLTWH(x - 1, (size.height - h) / 2, 2, h), tick);
+    }
+    canvas.drawRect(
+      Rect.fromLTWH(position * size.width - 2.5, 0, 5, size.height),
+      Paint()..color = OsdColors.camcorderYellow,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ZoomRulerPainter old) => old.position != position;
+}
+
 class _ZoomButton extends StatefulWidget {
-  const _ZoomButton({required this.grid, required this.onTap});
+  const _ZoomButton({
+    required this.grid,
+    required this.onDown,
+    required this.onUp,
+  });
 
   final List<String> grid;
-  final VoidCallback onTap;
+  final VoidCallback onDown;
+  final VoidCallback onUp;
 
   @override
   State<_ZoomButton> createState() => _ZoomButtonState();
@@ -587,14 +761,19 @@ class _ZoomButton extends StatefulWidget {
 class _ZoomButtonState extends State<_ZoomButton> {
   bool _down = false;
 
+  void _set(bool down) {
+    if (_down == down) return;
+    setState(() => _down = down);
+    down ? widget.onDown() : widget.onUp();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return Listener(
       behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => setState(() => _down = true),
-      onTapUp: (_) => setState(() => _down = false),
-      onTapCancel: () => setState(() => _down = false),
-      onTap: widget.onTap,
+      onPointerDown: (_) => _set(true),
+      onPointerUp: (_) => _set(false),
+      onPointerCancel: (_) => _set(false),
       child: Container(
         width: 52,
         height: 52,
