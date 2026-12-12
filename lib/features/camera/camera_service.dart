@@ -33,7 +33,6 @@ class CameraService extends ChangeNotifier {
   bool _processing = false;
   String? _sessionChain;
   HudSource? _sessionHud;
-  bool _hudInFile = true;
   DateTime? _dateOverride;
   final Battery _battery = Battery();
   final List<String> _pendingClips = [];
@@ -43,7 +42,6 @@ class CameraService extends ChangeNotifier {
   bool get isRecording => _isRecording;
   bool get isFlipping => _flipping;
   bool get isProcessing => _processing;
-  bool get hudInFile => _hudInFile;
   bool get isReady => _controller?.value.isInitialized ?? false;
   String? get error => _error;
 
@@ -62,14 +60,6 @@ class CameraService extends ChangeNotifier {
   bool get isFront =>
       _cameras.isNotEmpty &&
       _cameras[_cameraIndex].lensDirection == CameraLensDirection.front;
-
-  void setHudInFile(bool value) {
-    if (_hudInFile == value) return;
-    _hudInFile = value;
-    notifyListeners();
-  }
-
-  void toggleHudInFile() => setHudInFile(!_hudInFile);
 
   void setDateOverride(DateTime? date) {
     _dateOverride = date;
@@ -359,17 +349,15 @@ class CameraService extends ChangeNotifier {
       final capturedAt = DateTime.now();
       var path = file.path;
       final chain = _filter.ffmpegChain;
-      final hud = _hudInFile ? await _snapshotAt(capturedAt) : null;
-      if (chain != null || hud != null) {
-        if (!_isRecording) {
-          _processing = true;
-          notifyListeners();
-        }
-        final filtered = await VideoMerger.filterImage(path, chain, hud: hud);
-        if (filtered != null) {
-          await VideoMerger.cleanup([path]);
-          path = filtered;
-        }
+      final hud = await _snapshotAt(capturedAt);
+      if (!_isRecording) {
+        _processing = true;
+        notifyListeners();
+      }
+      final filtered = await VideoMerger.filterImage(path, chain, hud: hud);
+      if (filtered != null) {
+        await VideoMerger.cleanup([path]);
+        path = filtered;
       }
       await Gal.putImage(path);
       if (path != file.path) await VideoMerger.cleanup([path]);
@@ -394,19 +382,17 @@ class CameraService extends ChangeNotifier {
     _busy = true;
     try {
       if (!_isRecording) {
-        final battery = _hudInFile ? await _readBattery() : 100;
+        final battery = await _readBattery();
         await c.startVideoRecording();
         _isRecording = true;
         final startedAt = DateTime.now();
         _recordingStartedAt = startedAt;
         _sessionChain = _filter.ffmpegChain;
-        _sessionHud = _hudInFile
-            ? HudSource(
-                startedAt: startedAt,
-                batteryLevel: battery,
-                dateOverride: _dateOverride,
-              )
-            : null;
+        _sessionHud = HudSource(
+          startedAt: startedAt,
+          batteryLevel: battery,
+          dateOverride: _dateOverride,
+        );
         _pendingClips.clear();
         _clipsSaved = 0;
         _error = null;

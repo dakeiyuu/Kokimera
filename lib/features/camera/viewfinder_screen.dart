@@ -140,11 +140,6 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
     context.read<CameraService>().setDateOverride(result.date);
   }
 
-  void _onHud(CameraService s) {
-    s.toggleHudInFile();
-    _toast(s.hudInFile ? 'HUD ON' : 'HUD OFF');
-  }
-
   Widget _buildPreview(CameraService s) {
     final c = s.controller;
     final size = c?.value.previewSize;
@@ -241,33 +236,18 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
               onEditDate: _editDate,
             ),
           ),
-          if (s.isReady && (!s.isFront || !recording))
+          if (!s.isFront && s.isReady)
             Positioned(
               left: 0,
               right: 0,
               top: flashTop,
               child: Center(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!s.isFront)
-                      _TurnedByDevice(
-                        turns: _tilt.turns,
-                        child: _FlashButton(
-                          level: s.torchLevel,
-                          onTap: () => _onFlash(s),
-                        ),
-                      ),
-                    if (!s.isFront && !recording) const SizedBox(width: 12),
-                    if (!recording)
-                      _TurnedByDevice(
-                        turns: _tilt.turns,
-                        child: _HudButton(
-                          on: s.hudInFile,
-                          onTap: () => _onHud(s),
-                        ),
-                      ),
-                  ],
+                child: _TurnedByDevice(
+                  turns: _tilt.turns,
+                  child: _FlashButton(
+                    level: s.torchLevel,
+                    onTap: () => _onFlash(s),
+                  ),
                 ),
               ),
             ),
@@ -895,67 +875,6 @@ class _OsdHudState extends State<_OsdHud> {
           ),
         ),
       ],
-    );
-  }
-}
-
-const List<String> _kHudGrid = [
-  '11.....11',
-  '1.......1',
-  '.........',
-  '.........',
-  '.........',
-  '1.......1',
-  '11.....11',
-];
-
-class _HudButton extends StatefulWidget {
-  const _HudButton({required this.on, required this.onTap});
-
-  final bool on;
-  final VoidCallback onTap;
-
-  @override
-  State<_HudButton> createState() => _HudButtonState();
-}
-
-class _HudButtonState extends State<_HudButton> {
-  bool _down = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = widget.on ? OsdColors.cyan : _kLedOff;
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => setState(() => _down = true),
-      onTapUp: (_) => setState(() => _down = false),
-      onTapCancel: () => setState(() => _down = false),
-      onTap: widget.onTap,
-      child: Container(
-        width: 52,
-        height: 56,
-        padding: const EdgeInsets.all(4),
-        decoration: _down ? OsdBevel.pressed() : OsdBevel.raised(),
-        child: Container(
-          alignment: Alignment.center,
-          decoration: OsdBevel.inset(face: const Color(0xFF111111)),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CustomPaint(
-                  size: const Size(24, 24),
-                  painter: _PixelIconPainter(grid: _kHudGrid, color: color),
-                ),
-                const SizedBox(height: 2),
-                Text('HUD', style: OsdText.button(size: 14, color: color)),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

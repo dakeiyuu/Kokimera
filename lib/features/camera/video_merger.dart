@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/ffprobe_kit.dart';
@@ -80,6 +81,17 @@ class VideoMerger {
   }
 
   static int _even(int value) => value.isOdd ? value - 1 : value;
+
+  static String _resolveChain(String chain, int width, int height) {
+    final short = math.min(width, height);
+    final sized = chain.replaceAll('{W}', '$width').replaceAll('{H}', '$height');
+    return sized.replaceAllMapped(RegExp(r'\{F([WH]):(\d+)\}'), (m) {
+      final target = int.parse(m.group(2)!);
+      final base = m.group(1) == 'W' ? width : height;
+      final even = (base * target / short / 2).round() * 2;
+      return '${even < 2 ? 2 : even}';
+    });
+  }
 
   static List<String> _encoderArgs(String encoder, int bitrate) {
     return ['-c:v', encoder, '-b:v', '$bitrate'];
@@ -215,6 +227,9 @@ class VideoMerger {
       }
     }
     final size = _VideoSize(_even(best.width), _even(best.height));
+    final resolvedChain = colorChain == null
+        ? null
+        : _resolveChain(colorChain, size.width, size.height);
 
     Directory? hudDir;
     if (hud != null) {
@@ -240,7 +255,7 @@ class VideoMerger {
           size: size,
           encoder: encoder,
           output: output,
-          colorChain: colorChain,
+          colorChain: resolvedChain,
           hudPattern: hudPattern,
         );
         try {
@@ -293,9 +308,17 @@ class VideoMerger {
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final output = '${dir.path}/kokimera_photo_$stamp.jpg';
 
+    final needsSize = hud != null || (colorChain?.contains('{') ?? false);
+    final size = needsSize ? await _probe(input) : null;
+    var chain = colorChain;
+    if (chain != null && chain.contains('{')) {
+      chain = size == null
+          ? null
+          : _resolveChain(chain, size.width, size.height);
+    }
+
     String? hudPath;
     if (hud != null) {
-      final size = await _probe(input);
       if (size != null) {
         final bytes = await HudRenderer.png(size.width, size.height, hud);
         if (bytes != null) {
@@ -312,9 +335,9 @@ class VideoMerger {
 
     final attempts = <List<String>>[];
     if (hudPath != null) {
-      final graph = colorChain == null
+      final graph = chain == null
           ? '[0:v][1:v]overlay=0:0:format=auto[o]'
-          : '[0:v]$colorChain[c];[c][1:v]overlay=0:0:format=auto[o]';
+          : '[0:v]$chain[c];[c][1:v]overlay=0:0:format=auto[o]';
       attempts.add([
         '-y',
         '-i',
@@ -334,13 +357,13 @@ class VideoMerger {
         output,
       ]);
     }
-    if (colorChain != null) {
+    if (chain != null) {
       attempts.add([
         '-y',
         '-i',
         input,
         '-vf',
-        colorChain,
+        chain,
         '-frames:v',
         '1',
         '-q:v',
