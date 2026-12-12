@@ -43,7 +43,9 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
   }
 
   void _onTilt() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    context.read<CameraService>().sideways = _tilt.quarterTurns.isOdd;
+    setState(() {});
   }
 
   @override
@@ -165,7 +167,10 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
       ),
     );
 
-    preview = s.filter.wrapPreview(preview);
+    preview = s.filter.wrapPreview(
+      preview,
+      sideways: _tilt.quarterTurns.isOdd,
+    );
     return SizedBox.expand(child: preview);
   }
 

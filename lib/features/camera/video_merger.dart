@@ -7,6 +7,7 @@ import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:ffmpeg_kit_flutter_new/stream_information.dart';
 import 'package:flutter/foundation.dart';
 import 'package:kokimera_v1/features/camera/hud_renderer.dart';
+import 'package:kokimera_v1/features/camera/view_filter.dart';
 import 'package:path_provider/path_provider.dart';
 
 class _VideoSize {
@@ -83,9 +84,18 @@ class VideoMerger {
 
   static int _even(int value) => value.isOdd ? value - 1 : value;
 
-  static String _resolveChain(String chain, int width, int height) {
+  static String _resolveChain(
+    String chain,
+    int width,
+    int height,
+    bool sideways,
+  ) {
     final short = math.min(width, height);
-    final sized = chain.replaceAll('{W}', '$width').replaceAll('{H}', '$height');
+    final lines = vintageLines(vertical: sideways && height > width);
+    final sized = chain
+        .replaceAll('{LINES}', lines)
+        .replaceAll('{W}', '$width')
+        .replaceAll('{H}', '$height');
     return sized.replaceAllMapped(RegExp(r'\{F([WH]):(\d+)\}'), (m) {
       final target = int.parse(m.group(2)!);
       final base = m.group(1) == 'W' ? width : height;
@@ -212,6 +222,7 @@ class VideoMerger {
     List<String> clips, {
     String? colorChain,
     HudSource? hud,
+    bool sideways = false,
   }) async {
     if (clips.isEmpty) return null;
     if (clips.length == 1 && colorChain == null && hud == null) {
@@ -230,7 +241,7 @@ class VideoMerger {
     final size = _VideoSize(_even(best.width), _even(best.height));
     final resolvedChain = colorChain == null
         ? null
-        : _resolveChain(colorChain, size.width, size.height);
+        : _resolveChain(colorChain, size.width, size.height, sideways);
 
     Directory? hudDir;
     if (hud != null) {
@@ -302,6 +313,7 @@ class VideoMerger {
     String input,
     String? colorChain, {
     HudSnapshot? hud,
+    bool sideways = false,
   }) async {
     if (colorChain == null && hud == null) return null;
 
@@ -327,7 +339,7 @@ class VideoMerger {
     if (chain != null && chain.contains('{')) {
       chain = size == null
           ? null
-          : _resolveChain(chain, size.width, size.height);
+          : _resolveChain(chain, size.width, size.height, sideways);
     }
     final head = shrink == null
         ? chain

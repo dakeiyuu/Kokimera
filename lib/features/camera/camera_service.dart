@@ -32,6 +32,10 @@ class CameraService extends ChangeNotifier {
   bool _pluginTorchOn = false;
   bool _processing = false;
   String? _sessionChain;
+  bool _sessionSideways = false;
+
+  /// Lo actualiza la pantalla con el acelerometro.
+  bool sideways = false;
   HudSource? _sessionHud;
   DateTime? _dateOverride;
   final Battery _battery = Battery();
@@ -259,7 +263,12 @@ class CameraService extends ChangeNotifier {
         notifyListeners();
       }
       final merged =
-          await VideoMerger.merge(clips, colorChain: chain, hud: hud);
+          await VideoMerger.merge(
+        clips,
+        colorChain: chain,
+        hud: hud,
+        sideways: _sessionSideways,
+      );
       if (merged != null) {
         await Gal.putVideo(merged);
         _clipsSaved = 1;
@@ -345,6 +354,7 @@ class CameraService extends ChangeNotifier {
     if (c.value.isTakingPicture) return null;
     _busy = true;
     try {
+      final tilted = sideways;
       final file = await c.takePicture();
       final capturedAt = DateTime.now();
       var path = file.path;
@@ -354,7 +364,12 @@ class CameraService extends ChangeNotifier {
         _processing = true;
         notifyListeners();
       }
-      final filtered = await VideoMerger.filterImage(path, chain, hud: hud);
+      final filtered = await VideoMerger.filterImage(
+        path,
+        chain,
+        hud: hud,
+        sideways: tilted,
+      );
       if (filtered != null) {
         await VideoMerger.cleanup([path]);
         path = filtered;
@@ -387,7 +402,8 @@ class CameraService extends ChangeNotifier {
         _isRecording = true;
         final startedAt = DateTime.now();
         _recordingStartedAt = startedAt;
-        _sessionChain = _filter.ffmpegChain;
+        _sessionChain = _filter.videoChain;
+        _sessionSideways = sideways;
         _sessionHud = HudSource(
           startedAt: startedAt,
           batteryLevel: battery,

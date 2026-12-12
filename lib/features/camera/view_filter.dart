@@ -2,18 +2,21 @@ import 'package:flutter/widgets.dart';
 
 import 'package:kokimera_v1/features/camera/filter_preview.dart';
 
-enum ViewFilter { normal, night, sepia, bw, vintage, lowRes, pixel, noise }
+enum ViewFilter {
+  normal,
+  night,
+  sepia,
+  bw,
+  vintage,
+  lowRes1,
+  lowRes2,
+  lowRes3,
+  pixel,
+  noise1,
+  noise2,
+}
 
-const String _bayer =
-    'st(1,mod(X,2));st(2,mod(Y,2));'
-    'st(3,mod(floor(X/2),2));st(4,mod(floor(Y/2),2));'
-    'st(0,(4*(2*ld(1)+3*ld(2)-4*ld(1)*ld(2))'
-    '+(2*ld(3)+3*ld(4)-4*ld(3)*ld(4)))/16-0.46875)';
-
-String _dither(String channel) =>
-    "$channel='$_bayer;clip(floor(($channel(X,Y)+ld(0)*64)/64+0.5)*64,0,255)'";
-
-String _glitchBoxes() {
+String _glitchBoxes(bool vertical) {
   const boxes = <List<Object>>[
     [0.18, 0.12, 0.09, 'white@0.85', 0],
     [0.55, 0.27, 0.12, 'white@0.75', 7],
@@ -27,10 +30,20 @@ String _glitchBoxes() {
   ];
   return boxes
       .map(
-        (b) => 'drawbox=x=iw*${b[0]}:y=ih*${b[1]}:w=iw*${b[2]}:h=ih/260:'
+        (b) => 'drawbox='
+            '${vertical ? 'x=iw*${b[1]}:y=ih*${b[0]}:w=iw/260:h=ih*${b[2]}' : 'x=iw*${b[0]}:y=ih*${b[1]}:w=iw*${b[2]}:h=ih/260'}:'
             "color=${b[3]}:t=fill:enable='lt(mod(n+${b[4]},30),15)'",
       )
       .join(',');
+}
+
+/// Lineas y glitches del VINTAGE. [vertical] se usa cuando el cuadro quedo
+/// en retrato pero el celular estaba acostado, para que se vean horizontales.
+String vintageLines({required bool vertical}) {
+  final grid = vertical
+      ? 'drawgrid=w=iw/200:h=ih:t=iw/800:c=black@0.12'
+      : 'drawgrid=w=iw:h=ih/200:t=ih/800:c=black@0.12';
+  return '$grid,${_glitchBoxes(vertical)}';
 }
 
 extension ViewFilterX on ViewFilter {
@@ -46,12 +59,18 @@ extension ViewFilterX on ViewFilter {
         return 'B&W';
       case ViewFilter.vintage:
         return 'VINTAGE';
-      case ViewFilter.lowRes:
-        return 'LOW RES';
+      case ViewFilter.lowRes1:
+        return 'LOWRES 1';
+      case ViewFilter.lowRes2:
+        return 'LOWRES 2';
+      case ViewFilter.lowRes3:
+        return 'LOWRES 3';
       case ViewFilter.pixel:
         return 'PIXEL';
-      case ViewFilter.noise:
-        return 'NOISE';
+      case ViewFilter.noise1:
+        return 'NOISE 1';
+      case ViewFilter.noise2:
+        return 'NOISE 2';
     }
   }
 
@@ -89,7 +108,9 @@ extension ViewFilterX on ViewFilter {
           0.05, 0.08, 1.00, 0, 30,
           0, 0, 0, 1, 0,
         ]);
-      case ViewFilter.lowRes:
+      case ViewFilter.lowRes1:
+      case ViewFilter.lowRes2:
+      case ViewFilter.lowRes3:
         return const ColorFilter.matrix(<double>[
           0.9436, 0.1602, 0.0161, 0, -14,
           0.0476, 1.0562, 0.0161, 0, -14,
@@ -103,7 +124,8 @@ extension ViewFilterX on ViewFilter {
           -0.0861, -0.2897, 1.7257, 0, -45,
           0, 0, 0, 1, 0,
         ]);
-      case ViewFilter.noise:
+      case ViewFilter.noise1:
+      case ViewFilter.noise2:
         return const ColorFilter.matrix(<double>[
           1.3166, -0.1967, -0.0199, 0, -13,
           -0.0585, 1.1783, -0.0199, 0, -13,
@@ -142,31 +164,57 @@ extension ViewFilterX on ViewFilter {
             'gblur=sigma=0.8:steps=1,'
             'noise=alls=14:allf=t+u,'
             'scale={W}:{H}:flags=bicubic,'
-            'drawgrid=w=iw:h=ih/200:t=ih/800:c=black@0.12,'
-            '${_glitchBoxes()},'
+            '{LINES},'
             'vignette=PI/5';
-      case ViewFilter.lowRes:
+      case ViewFilter.lowRes1:
+        return 'scale={FW:360}:{FH:360}:flags=area,'
+            'eq=saturation=0.92:contrast=1.05,'
+            'gblur=sigma=0.7:steps=1,'
+            'noise=alls=12:allf=t+u,'
+            'scale={W}:{H}:flags=bicubic,'
+            'vignette=PI/4.5';
+      case ViewFilter.lowRes2:
         return 'scale={FW:180}:{FH:180}:flags=area,'
             'eq=saturation=0.85:contrast=1.08:brightness=-0.02,'
             'gblur=sigma=1.1:steps=1,'
             'noise=alls=22:allf=t+u,'
             'scale={W}:{H}:flags=bicubic,'
             'vignette=PI/3.2';
+      case ViewFilter.lowRes3:
+        return 'scale={FW:96}:{FH:96}:flags=area,'
+            'eq=saturation=0.75:contrast=1.12:brightness=-0.02,'
+            'noise=alls=24:allf=t+u,'
+            'scale={W}:{H}:flags=neighbor,'
+            'vignette=PI/3';
       case ViewFilter.pixel:
-        return 'scale={FW:144}:{FH:144}:flags=area,'
+        return 'scale={FW:180}:{FH:180}:flags=area,'
             'eq=saturation=1.3:contrast=1.1,'
-            'geq=${_dither('r')}:${_dither('g')}:${_dither('b')},'
+            'format=gbrp,'
+            "lutrgb=r='clip(floor(val/32+0.5)*32,0,255)':"
+            "g='clip(floor(val/32+0.5)*32,0,255)':"
+            "b='clip(floor(val/32+0.5)*32,0,255)',"
             'scale={W}:{H}:flags=neighbor';
-      case ViewFilter.noise:
+      case ViewFilter.noise1:
         return 'scale={FW:400}:{FH:400}:flags=area,'
             'eq=saturation=1.3:contrast=1.12,'
             'format=gbrp,'
             'noise=alls=100:allf=t+u,'
             'scale={W}:{H}:flags=bilinear';
+      case ViewFilter.noise2:
+        return 'scale={FW:720}:{FH:720}:flags=area,'
+            'eq=saturation=1.1:contrast=1.05,'
+            'format=gbrp,'
+            'noise=alls=34:allf=t+u,'
+            'scale={W}:{H}:flags=bilinear';
     }
   }
 
-  Widget wrapPreview(Widget child) {
+  /// Cadena para video: LOWRES 3 ademas graba con los cuadros cortados.
+  String? get videoChain => this == ViewFilter.lowRes3
+      ? '$ffmpegChain,fps=7,fps=30'
+      : ffmpegChain;
+
+  Widget wrapPreview(Widget child, {bool sideways = false}) {
     Widget out = child;
     switch (this) {
       case ViewFilter.vintage:
@@ -178,27 +226,53 @@ extension ViewFilterX on ViewFilter {
           vignette: 0.4,
           noiseAlpha: 0.18,
           glitch: true,
+          sideways: sideways,
           child: out,
         );
-      case ViewFilter.lowRes:
+      case ViewFilter.lowRes1:
         out = FilterPreview(
           key: ValueKey<ViewFilter>(this),
-          blur: 2.0,
+          pixelCells: 360,
+          blur: 0.6,
+          vignette: 0.3,
+          noiseAlpha: 0.1,
+          child: out,
+        );
+      case ViewFilter.lowRes2:
+        out = FilterPreview(
+          key: ValueKey<ViewFilter>(this),
+          pixelCells: 180,
+          blur: 1.2,
           vignette: 0.55,
           noiseAlpha: 0.22,
+          child: out,
+        );
+      case ViewFilter.lowRes3:
+        out = FilterPreview(
+          key: ValueKey<ViewFilter>(this),
+          pixelCells: 96,
+          vignette: 0.55,
+          noiseAlpha: 0.24,
           child: out,
         );
       case ViewFilter.pixel:
         out = FilterPreview(
           key: ValueKey<ViewFilter>(this),
-          gridCell: 7,
-          gridAlpha: 0.25,
+          pixelCells: 180,
+          pixelLevels: 9,
           child: out,
         );
-      case ViewFilter.noise:
+      case ViewFilter.noise1:
         out = FilterPreview(
           key: ValueKey<ViewFilter>(this),
           noiseAlpha: 0.55,
+          colorNoise: true,
+          child: out,
+        );
+      case ViewFilter.noise2:
+        out = FilterPreview(
+          key: ValueKey<ViewFilter>(this),
+          noiseAlpha: 0.22,
           colorNoise: true,
           child: out,
         );

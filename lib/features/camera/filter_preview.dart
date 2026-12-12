@@ -11,26 +11,31 @@ class FilterPreview extends StatefulWidget {
     super.key,
     required this.child,
     this.blur = 0,
-    this.gridCell = 0,
-    this.gridAlpha = 0,
+    this.pixelCells = 0,
+    this.pixelLevels = 0,
     this.scanlineGap = 0,
     this.scanlineAlpha = 0,
     this.vignette = 0,
     this.noiseAlpha = 0,
     this.colorNoise = false,
     this.glitch = false,
+    this.sideways = false,
   });
 
   final Widget child;
   final double blur;
-  final double gridCell;
-  final double gridAlpha;
+  /// Cuantos "pixeles" caben en el lado corto (0 = sin pixelear).
+  final double pixelCells;
+  final double pixelLevels;
   final double scanlineGap;
   final double scanlineAlpha;
   final double vignette;
   final double noiseAlpha;
   final bool colorNoise;
   final bool glitch;
+
+  /// El celular esta acostado.
+  final bool sideways;
 
   bool get animated => noiseAlpha > 0 || glitch;
 
@@ -43,6 +48,9 @@ class _FilterPreviewState extends State<FilterPreview>
   final ValueNotifier<int> _frame = ValueNotifier<int>(0);
   Ticker? _ticker;
   ui.Image? _noise;
+  ui.FragmentShader? _pixelShader;
+
+  static Future<ui.FragmentProgram>? _pixelProgram;
 
   @override
   void initState() {
@@ -55,6 +63,20 @@ class _FilterPreviewState extends State<FilterPreview>
     if (widget.noiseAlpha > 0) {
       _loadNoise();
     }
+    if (widget.pixelCells > 0 && ui.ImageFilter.isShaderFilterSupported) {
+      _loadPixelShader();
+    }
+  }
+
+  Future<void> _loadPixelShader() async {
+    final program = await (_pixelProgram ??=
+        ui.FragmentProgram.fromAsset('shaders/pixelate.frag'));
+    if (!mounted) return;
+    // Los floats 0 y 1 (tamano) los pone el motor.
+    final shader = program.fragmentShader()
+      ..setFloat(2, widget.pixelCells)
+      ..setFloat(3, widget.pixelLevels);
+    setState(() => _pixelShader = shader);
   }
 
   Future<void> _loadNoise() async {
@@ -67,12 +89,20 @@ class _FilterPreviewState extends State<FilterPreview>
   void dispose() {
     _ticker?.dispose();
     _frame.dispose();
+    _pixelShader?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     Widget base = widget.child;
+    final shader = _pixelShader;
+    if (shader != null) {
+      base = ImageFiltered(
+        imageFilter: ui.ImageFilter.shader(shader),
+        child: base,
+      );
+    }
     if (widget.blur > 0) {
       base = ImageFiltered(
         imageFilter: ui.ImageFilter.blur(
@@ -92,13 +122,12 @@ class _FilterPreviewState extends State<FilterPreview>
               painter: _OverlayPainter(
                 frame: _frame,
                 noise: _noise,
-                gridCell: widget.gridCell,
-                gridAlpha: widget.gridAlpha,
                 scanlineGap: widget.scanlineGap,
                 scanlineAlpha: widget.scanlineAlpha,
                 vignette: widget.vignette,
                 noiseAlpha: widget.noiseAlpha,
                 glitch: widget.glitch,
+                sideways: widget.sideways,
               ),
             ),
           ),
@@ -148,24 +177,22 @@ class _OverlayPainter extends CustomPainter {
   _OverlayPainter({
     required this.frame,
     required this.noise,
-    required this.gridCell,
-    required this.gridAlpha,
     required this.scanlineGap,
     required this.scanlineAlpha,
     required this.vignette,
     required this.noiseAlpha,
     required this.glitch,
+    required this.sideways,
   }) : super(repaint: frame);
 
   final ValueNotifier<int> frame;
   final ui.Image? noise;
-  final double gridCell;
-  final double gridAlpha;
   final double scanlineGap;
   final double scanlineAlpha;
   final double vignette;
   final double noiseAlpha;
   final bool glitch;
+  final bool sideways;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -196,9 +223,15 @@ class _OverlayPainter extends CustomPainter {
 
     if (scanlineGap > 0 && scanlineAlpha > 0) {
       final path = Path();
-      for (var y = 0.0; y < size.height; y += scanlineGap) {
-        path.moveTo(0, y);
-        path.lineTo(size.width, y);
+      final length = sideways ? size.width : size.height;
+      for (var p = 0.0; p < length; p += scanlineGap) {
+        if (sideways) {
+          path.moveTo(p, 0);
+          path.lineTo(p, size.height);
+        } else {
+          path.moveTo(0, p);
+          path.lineTo(size.width, p);
+        }
       }
       canvas.drawPath(
         path,
@@ -206,25 +239,6 @@ class _OverlayPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = scanlineGap / 3
           ..color = Color.fromRGBO(0, 0, 0, scanlineAlpha),
-      );
-    }
-
-    if (gridCell > 0 && gridAlpha > 0) {
-      final path = Path();
-      for (var y = 0.0; y < size.height; y += gridCell) {
-        path.moveTo(0, y);
-        path.lineTo(size.width, y);
-      }
-      for (var x = 0.0; x < size.width; x += gridCell) {
-        path.moveTo(x, 0);
-        path.lineTo(x, size.height);
-      }
-      canvas.drawPath(
-        path,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1
-          ..color = Color.fromRGBO(0, 0, 0, gridAlpha),
       );
     }
 
@@ -242,7 +256,10 @@ class _OverlayPainter extends CustomPainter {
             : pick == 1
                 ? const Color(0xB377FFFF)
                 : const Color(0xCCFFFFFF);
-        canvas.drawRect(Rect.fromLTWH(x, y, w, h), Paint()..color = color);
+        final bar = sideways
+            ? Rect.fromLTWH(x, y, h, size.height * w / size.width)
+            : Rect.fromLTWH(x, y, w, h);
+        canvas.drawRect(bar, Paint()..color = color);
       }
     }
 
@@ -265,11 +282,10 @@ class _OverlayPainter extends CustomPainter {
   @override
   bool shouldRepaint(_OverlayPainter old) =>
       old.noise != noise ||
-      old.gridCell != gridCell ||
-      old.gridAlpha != gridAlpha ||
       old.scanlineGap != scanlineGap ||
       old.scanlineAlpha != scanlineAlpha ||
       old.vignette != vignette ||
       old.noiseAlpha != noiseAlpha ||
-      old.glitch != glitch;
+      old.glitch != glitch ||
+      old.sideways != sideways;
 }
