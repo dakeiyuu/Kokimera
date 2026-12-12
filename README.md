@@ -1,5 +1,9 @@
 # Kokimera
+<p align="center">
+  <img src="assets/icon/kokimera.png" width="180" alt="Kokimera logo">
+</p>
 
+<h1 align="center">Kokimera</h1>
 A mobile camera app inspired by the handycams and digital cameras of 2000–2010. It takes photos and videos with filters, processed audio and the classic on-screen display burned into the image.
 
 Built with Flutter.
