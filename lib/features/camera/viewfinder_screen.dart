@@ -275,6 +275,20 @@ class _ViewfinderScreenState extends State<ViewfinderScreen>
                 onFlip: () => _onFlip(s),
               ),
             ),
+          if (s.isProcessing)
+            Positioned.fill(
+              child: AbsorbPointer(
+                child: ColoredBox(
+                  color: const Color(0xB3000000),
+                  child: Center(
+                    child: Text(
+                      'PROCESSING...',
+                      style: OsdText.style(size: 30),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -536,21 +550,23 @@ class _FlashButtonState extends State<_FlashButton> {
                   color: on ? OsdColors.camcorderYellow : _kLedOff,
                 ),
               ),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  for (var i = 1; i <= CameraService.torchMaxLevel; i++)
-                    Container(
-                      width: 8,
-                      height: 5,
-                      margin: const EdgeInsets.symmetric(horizontal: 1),
-                      color: widget.level >= i
-                          ? OsdColors.camcorderYellow
-                          : _kLedOff,
-                    ),
-                ],
-              ),
+              if (CameraService.torchMaxLevel > 1) ...[
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (var i = 1; i <= CameraService.torchMaxLevel; i++)
+                      Container(
+                        width: 8,
+                        height: 5,
+                        margin: const EdgeInsets.symmetric(horizontal: 1),
+                        color: widget.level >= i
+                            ? OsdColors.camcorderYellow
+                            : _kLedOff,
+                      ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),

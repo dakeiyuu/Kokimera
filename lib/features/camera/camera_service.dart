@@ -2,13 +2,15 @@ import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
+import 'package:kokimera_v1/features/camera/video_merger.dart';
 import 'package:kokimera_v1/features/camera/view_filter.dart';
 
 enum CaptureMode { photo, video }
 
 class CameraService extends ChangeNotifier {
   static const MethodChannel _torchChannel = MethodChannel('kokimera/torch');
-  static const int torchMaxLevel = 3;
+  static int get torchMaxLevel =>
+      defaultTargetPlatform == TargetPlatform.iOS ? 3 : 1;
 
   List<CameraDescription> _cameras = [];
   CameraController? _controller;
@@ -25,11 +27,15 @@ class CameraService extends ChangeNotifier {
   double _exposureOffset = 0;
   int _torchLevel = 0;
   bool _torchGraded = false;
+  bool _pluginTorchOn = false;
+  bool _processing = false;
+  final List<String> _pendingClips = [];
 
   CameraController? get controller => _controller;
   CaptureMode get mode => _mode;
   bool get isRecording => _isRecording;
   bool get isFlipping => _flipping;
+  bool get isProcessing => _processing;
   bool get isReady => _controller?.value.isInitialized ?? false;
   String? get error => _error;
 
@@ -87,6 +93,7 @@ class CameraService extends ChangeNotifier {
       await controller.initialize();
       _controller = controller;
       _error = null;
+      _pluginTorchOn = false;
       await _applyExposure();
       await _applyTorch();
     } on CameraException catch (e) {
@@ -124,6 +131,7 @@ class CameraService extends ChangeNotifier {
   Future<void> nextFilter() => setFilter(_filter.next);
 
   Future<bool> _nativeTorch(int level) async {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return false;
     try {
       final ok = await _torchChannel
           .invokeMethod<bool>('setLevel', <String, int>{'level': level});
@@ -140,13 +148,28 @@ class CameraService extends ChangeNotifier {
     if (c == null || !c.value.isInitialized) return;
     if (isFront) _torchLevel = 0;
     final level = _torchLevel;
-    final native = await _nativeTorch(level);
-    _torchGraded = native && level > 0;
+
     try {
-      if (level > 0 && !native) {
-        await c.setFlashMode(FlashMode.torch);
-      } else {
+      if (level == 0) {
+        await _nativeTorch(0);
         await c.setFlashMode(FlashMode.off);
+        _pluginTorchOn = false;
+        _torchGraded = false;
+        return;
+      }
+
+      final native = await _nativeTorch(level);
+      if (native) {
+        if (_pluginTorchOn) {
+          await c.setFlashMode(FlashMode.off);
+          _pluginTorchOn = false;
+          await _nativeTorch(level);
+        }
+        _torchGraded = true;
+      } else {
+        await c.setFlashMode(FlashMode.torch);
+        _pluginTorchOn = true;
+        _torchGraded = false;
       }
     } on CameraException {
       _torchGraded = false;
@@ -188,12 +211,51 @@ class CameraService extends ChangeNotifier {
     }
   }
 
+  Future<String?> _finalizeSession() async {
+    final clips = List<String>.from(_pendingClips);
+    _pendingClips.clear();
+    _clipsSaved = 0;
+    if (clips.isEmpty) return null;
+
+    String? savedPath;
+    try {
+      if (clips.length > 1) {
+        _processing = true;
+        notifyListeners();
+      }
+      final merged = await VideoMerger.merge(clips);
+      if (merged != null) {
+        await Gal.putVideo(merged);
+        _clipsSaved = 1;
+        savedPath = merged;
+        if (clips.length > 1) {
+          await VideoMerger.cleanup([...clips, merged]);
+        }
+      } else {
+        for (final path in clips) {
+          await Gal.putVideo(path);
+          _clipsSaved++;
+          savedPath = path;
+        }
+      }
+      _error = null;
+    } on GalException catch (e) {
+      _error = 'SAVE ERR: ${e.type.name}';
+      savedPath = null;
+    } finally {
+      _processing = false;
+      notifyListeners();
+    }
+    return savedPath;
+  }
+
   Future<void> _flipWhileRecording() async {
     final current = _controller;
     if (current == null ||
         !current.value.isInitialized ||
         !current.value.isRecordingVideo) {
       _endRecordingSession();
+      await _finalizeSession();
       return;
     }
 
@@ -202,15 +264,11 @@ class CameraService extends ChangeNotifier {
     try {
       try {
         final file = await current.stopVideoRecording();
-        await Gal.putVideo(file.path);
-        _clipsSaved++;
+        _pendingClips.add(file.path);
       } on CameraException catch (e) {
         _error = 'VIDEO ERR: ${e.code}';
         _endRecordingSession();
-        return;
-      } on GalException catch (e) {
-        _error = 'SAVE ERR: ${e.type.name}';
-        _endRecordingSession();
+        await _finalizeSession();
         return;
       }
 
@@ -219,6 +277,7 @@ class CameraService extends ChangeNotifier {
       final next = _controller;
       if (next == null || !next.value.isInitialized) {
         _endRecordingSession();
+        await _finalizeSession();
         return;
       }
 
@@ -228,6 +287,7 @@ class CameraService extends ChangeNotifier {
       } on CameraException catch (e) {
         _error = 'VIDEO ERR: ${e.code}';
         _endRecordingSession();
+        await _finalizeSession();
       }
     } finally {
       _flipping = false;
@@ -273,6 +333,7 @@ class CameraService extends ChangeNotifier {
         await c.startVideoRecording();
         _isRecording = true;
         _recordingStartedAt = DateTime.now();
+        _pendingClips.clear();
         _clipsSaved = 0;
         _error = null;
         return null;
@@ -280,17 +341,17 @@ class CameraService extends ChangeNotifier {
         final file = await c.stopVideoRecording();
         _isRecording = false;
         _recordingStartedAt = null;
-        await Gal.putVideo(file.path);
-        _clipsSaved++;
-        return file.path;
+        _pendingClips.add(file.path);
+        notifyListeners();
+        return await _finalizeSession();
       }
     } on CameraException catch (e) {
       _isRecording = c.value.isRecordingVideo;
       if (!_isRecording) _recordingStartedAt = null;
       _error = 'VIDEO ERR: ${e.code}';
-      return null;
-    } on GalException catch (e) {
-      _error = 'SAVE ERR: ${e.type.name}';
+      if (!_isRecording && _pendingClips.isNotEmpty) {
+        await _finalizeSession();
+      }
       return null;
     } finally {
       _busy = false;
@@ -302,12 +363,12 @@ class CameraService extends ChangeNotifier {
     if (_isRecording) {
       try {
         final file = await _controller?.stopVideoRecording();
-        if (file != null) {
-          await Gal.putVideo(file.path);
-          _clipsSaved++;
-        }
-      } catch (_) {}
+        if (file != null) _pendingClips.add(file.path);
+      } catch (_) {
+        _error = 'VIDEO ERR';
+      }
       _endRecordingSession();
+      await _finalizeSession();
     }
     await _nativeTorch(0);
     final old = _controller;
