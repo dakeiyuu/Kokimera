@@ -29,6 +29,7 @@ class CameraService extends ChangeNotifier {
   bool _torchGraded = false;
   bool _pluginTorchOn = false;
   bool _processing = false;
+  String? _sessionChain;
   final List<String> _pendingClips = [];
 
   CameraController? get controller => _controller;
@@ -219,16 +220,17 @@ class CameraService extends ChangeNotifier {
 
     String? savedPath;
     try {
-      if (clips.length > 1) {
+      if (clips.length > 1 || _sessionChain != null) {
         _processing = true;
         notifyListeners();
       }
-      final merged = await VideoMerger.merge(clips);
+      final merged =
+          await VideoMerger.merge(clips, colorChain: _sessionChain);
       if (merged != null) {
         await Gal.putVideo(merged);
         _clipsSaved = 1;
         savedPath = merged;
-        if (clips.length > 1) {
+        if (merged != clips.first) {
           await VideoMerger.cleanup([...clips, merged]);
         }
       } else {
@@ -309,9 +311,23 @@ class CameraService extends ChangeNotifier {
     _busy = true;
     try {
       final file = await c.takePicture();
-      await Gal.putImage(file.path);
+      var path = file.path;
+      final chain = _filter.ffmpegChain;
+      if (chain != null) {
+        if (!_isRecording) {
+          _processing = true;
+          notifyListeners();
+        }
+        final filtered = await VideoMerger.filterImage(path, chain);
+        if (filtered != null) {
+          await VideoMerger.cleanup([path]);
+          path = filtered;
+        }
+      }
+      await Gal.putImage(path);
+      if (path != file.path) await VideoMerger.cleanup([path]);
       _error = null;
-      return file.path;
+      return path;
     } on CameraException catch (e) {
       _error = 'PHOTO ERR: ${e.code}';
       return null;
@@ -319,6 +335,7 @@ class CameraService extends ChangeNotifier {
       _error = 'SAVE ERR: ${e.type.name}';
       return null;
     } finally {
+      _processing = false;
       _busy = false;
       notifyListeners();
     }
@@ -333,6 +350,7 @@ class CameraService extends ChangeNotifier {
         await c.startVideoRecording();
         _isRecording = true;
         _recordingStartedAt = DateTime.now();
+        _sessionChain = _filter.ffmpegChain;
         _pendingClips.clear();
         _clipsSaved = 0;
         _error = null;

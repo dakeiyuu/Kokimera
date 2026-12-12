@@ -46,6 +46,29 @@ extension ViewFilterX on ViewFilter {
     }
   }
 
+  String? get ffmpegChain {
+    switch (this) {
+      case ViewFilter.normal:
+        return null;
+      case ViewFilter.night:
+        return 'colorchannelmixer='
+            'rr=0.2899:rg=0.1341:rb=0.0135:'
+            'gr=0.1595:gg=0.7864:gb=0.0542:'
+            'br=0.0319:bg=0.1073:bb=0.2608,'
+            'lutrgb=g=val+8';
+      case ViewFilter.sepia:
+        return 'colorchannelmixer='
+            'rr=0.393:rg=0.769:rb=0.189:'
+            'gr=0.349:gg=0.686:gb=0.168:'
+            'br=0.272:bg=0.534:bb=0.131';
+      case ViewFilter.bw:
+        return 'colorchannelmixer='
+            'rr=0.2126:rg=0.7152:rb=0.0722:'
+            'gr=0.2126:gg=0.7152:gb=0.0722:'
+            'br=0.2126:bg=0.7152:bb=0.0722';
+    }
+  }
+
   ViewFilter get next =>
       ViewFilter.values[(index + 1) % ViewFilter.values.length];
 }

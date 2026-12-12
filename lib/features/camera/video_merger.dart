@@ -77,6 +77,7 @@ class VideoMerger {
     required _VideoSize size,
     required String encoder,
     required String output,
+    String? colorChain,
   }) {
     final args = <String>['-y'];
     for (final clip in clips) {
@@ -98,7 +99,12 @@ class VideoMerger {
       );
       labels.write('[v$i][a$i]');
     }
-    filters.write('${labels}concat=n=${clips.length}:v=1:a=1[v][a]');
+    if (colorChain == null) {
+      filters.write('${labels}concat=n=${clips.length}:v=1:a=1[v][a]');
+    } else {
+      filters.write('${labels}concat=n=${clips.length}:v=1:a=1[vc][a];');
+      filters.write('[vc]$colorChain,format=yuv420p[v]');
+    }
 
     final bitrate =
         (size.area * _fps * 0.18).round().clamp(4000000, 60000000).toInt();
@@ -118,9 +124,12 @@ class VideoMerger {
     return ['h264_mediacodec', 'mpeg4'];
   }
 
-  static Future<String?> merge(List<String> clips) async {
+  static Future<String?> merge(
+    List<String> clips, {
+    String? colorChain,
+  }) async {
     if (clips.isEmpty) return null;
-    if (clips.length == 1) return clips.first;
+    if (clips.length == 1 && colorChain == null) return clips.first;
 
     var best = _fallbackSize;
     var bestArea = 0;
@@ -143,6 +152,7 @@ class VideoMerger {
         size: size,
         encoder: encoder,
         output: output,
+        colorChain: colorChain,
       );
       try {
         final session = await FFmpegKit.executeWithArguments(args);
@@ -159,6 +169,38 @@ class VideoMerger {
       }
       await cleanup([output]);
     }
+    return null;
+  }
+
+  static Future<String?> filterImage(String input, String colorChain) async {
+    final dir = await getTemporaryDirectory();
+    final output =
+        '${dir.path}/kokimera_photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    try {
+      final session = await FFmpegKit.executeWithArguments([
+        '-y',
+        '-i',
+        input,
+        '-vf',
+        colorChain,
+        '-frames:v',
+        '1',
+        '-q:v',
+        '2',
+        output,
+      ]);
+      final code = await session.getReturnCode();
+      final file = File(output);
+      if (ReturnCode.isSuccess(code) &&
+          await file.exists() &&
+          await file.length() > 0) {
+        return output;
+      }
+    } catch (_) {
+      await cleanup([output]);
+      return null;
+    }
+    await cleanup([output]);
     return null;
   }
 
